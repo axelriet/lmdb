@@ -522,11 +522,17 @@ char *mdb_version(int *major, int *minor, int *patch);
 
 	/** @brief Return a string describing a given error code.
 	 *
-	 * This function is a superset of the ANSI C X3.159-1989 (ANSI C) strerror(3)
-	 * function. If the error code is greater than or equal to 0, then the string
-	 * returned by the system function strerror(3) is returned. If the error code
-	 * is less than 0, an error string corresponding to the LMDB library error is
-	 * returned. See @ref errors for a list of LMDB-specific error codes.
+	 * Positive return codes use the platform's system error codes. On Windows
+	 * they are Win32 system errors. The returned Win32 message remains valid
+	 * until the next call to this function on the same thread. On POSIX systems
+	 * positive codes are errno values and this function uses strerror(3).
+	 * Negative LMDB return codes have library-defined messages. See @ref errors.
+	 *
+	 * In the API return-value lists, Windows equivalents of the documented
+	 * POSIX codes are ERROR_INVALID_PARAMETER (EINVAL), ERROR_OUTOFMEMORY
+	 * (ENOMEM), ERROR_ACCESS_DENIED (EACCES), ERROR_BUSY (EBUSY),
+	 * ERROR_WRITE_FAULT (EIO), ERROR_FILE_NOT_FOUND (ENOENT),
+	 * ERROR_LOCK_VIOLATION (EAGAIN), and ERROR_DISK_FULL (ENOSPC).
 	 * @param[in] err The error code
 	 * @retval "error message" The description of the error
 	 */

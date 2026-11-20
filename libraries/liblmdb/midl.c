@@ -19,7 +19,6 @@
 #include <limits.h>
 #include <string.h>
 #include <stdlib.h>
-#include <errno.h>
 #include <sys/types.h>
 #include "midl.h"
 
@@ -134,7 +133,7 @@ static int mdb_midl_grow( MDB_IDL *idp, int num )
 	/* grow it */
 	idn = realloc(idn, (*idn + num + 2) * sizeof(MDB_ID));
 	if (!idn)
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 	*idn++ += num;
 	*idp = idn;
 	return 0;
@@ -147,7 +146,7 @@ int mdb_midl_need( MDB_IDL *idp, unsigned num )
 	if (num > ids[-1]) {
 		num = (num + num/4 + (256 + 2)) & -256;
 		if (!(ids = realloc(ids-1, num * sizeof(MDB_ID))))
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		*ids++ = num - 2;
 		*idp = ids;
 	}
@@ -160,7 +159,7 @@ int mdb_midl_append( MDB_IDL *idp, MDB_ID id )
 	/* Too big? */
 	if (ids[0] >= ids[-1]) {
 		if (mdb_midl_grow(idp, MDB_IDL_UM_MAX))
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		ids = *idp;
 	}
 	ids[0]++;
@@ -174,7 +173,7 @@ int mdb_midl_append_list( MDB_IDL *idp, MDB_IDL app )
 	/* Too big? */
 	if (ids[0] + app[0] >= ids[-1]) {
 		if (mdb_midl_grow(idp, app[0]))
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		ids = *idp;
 	}
 	memcpy(&ids[ids[0]+1], &app[1], app[0] * sizeof(MDB_ID));
@@ -188,7 +187,7 @@ int mdb_midl_append_range( MDB_IDL *idp, MDB_ID id, unsigned n )
 	/* Too big? */
 	if (len + n > ids[-1]) {
 		if (mdb_midl_grow(idp, n | MDB_IDL_UM_MAX))
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		ids = *idp;
 	}
 	ids[0] = len + n;

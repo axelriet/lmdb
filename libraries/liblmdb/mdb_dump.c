@@ -18,6 +18,9 @@
 #include <ctype.h>
 #include <unistd.h>
 #include <signal.h>
+#ifdef _WIN32
+#include <winerror.h>
+#endif
 #include "lmdb.h"
 
 #define Yu	MDB_PRIy(u)
@@ -133,7 +136,11 @@ static int dumpit(MDB_txn *txn, MDB_dbi dbi, char *name)
 
 	while ((rc = mdb_cursor_get(mc, &key, &data, MDB_NEXT) == MDB_SUCCESS)) {
 		if (gotsig) {
+#ifdef _WIN32
+			rc = ERROR_CANCELLED;
+#else
 			rc = EINTR;
+#endif
 			break;
 		}
 		if (mode & PRINT) {
