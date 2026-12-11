@@ -18,6 +18,9 @@
 #include <ctype.h>
 #include <unistd.h>
 #include <signal.h>
+#ifdef _WIN32
+#include <winerror.h>
+#endif
 #include "lmdb.h"
 
 #define Yu	MDB_PRIy(u)
@@ -133,7 +136,11 @@ static int dumpit(MDB_txn *txn, MDB_dbi dbi, char *name)
 
 	while ((rc = mdb_cursor_get(mc, &key, &data, MDB_NEXT)) == MDB_SUCCESS) {
 		if (gotsig) {
+#ifdef _WIN32
+			rc = ERROR_CANCELLED;
+#else
 			rc = EINTR;
+#endif
 			break;
 		}
 		if (mode & PRINT) {
@@ -142,6 +149,16 @@ static int dumpit(MDB_txn *txn, MDB_dbi dbi, char *name)
 		} else {
 			byte(&key);
 			byte(&data);
+		}
+		/* Value flags follow the data line, only when not zero. */
+		if (!(flags & (MDB_DUPSORT|MDB_DUPFIXED))) {
+			unsigned int vflags;
+
+			rc = mdb_cursor_valueflags(mc, &vflags);
+			if (rc)
+				break;
+			if (vflags)
+				printf("valueflags=%x\n", vflags);
 		}
 	}
 	printf("DATA=END\n");

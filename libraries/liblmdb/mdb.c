@@ -138,7 +138,9 @@ static NtCloseFunc *NtClose;
 #define	BROKEN_FDATASYNC
 #endif
 
+#ifndef _WIN32
 #include <errno.h>
+#endif
 #include <limits.h>
 #include <stddef.h>
 #include <inttypes.h>
@@ -524,9 +526,9 @@ typedef pthread_mutex_t *mdb_mutexref_t;
  *	Changes to this code must be reflected in #MDB_LOCK_FORMAT.
  */
 #ifdef _WIN32
-#define MUTEXNAME_PREFIX		"Global\\MDB"
+#define MUTEXNAME_PREFIX		"Global\\LwMQ.KvStore."
 #elif defined MDB_USE_POSIX_SEM
-#define MUTEXNAME_PREFIX		"/MDB"
+#define MUTEXNAME_PREFIX		"/LwMQ.KvStore."
 #endif
 
 /** @} */
@@ -673,7 +675,7 @@ static txnid_t mdb_debug_start;
 	 *	There's nothing special about this value other than that it is easily
 	 *	recognizable, and it will reflect any byte order mismatches.
 	 */
-#define MDB_MAGIC	 0xBEEFC0DE
+#define MDB_MAGIC	 0x514d774c
 
 	/**	The version number for a database's datafile format. */
 #define MDB_DATA_VERSION	 ((MDB_DEVEL) ? 999 : 1)
@@ -1144,6 +1146,29 @@ typedef struct MDB_node {
 #define F_BIGDATA	 0x01			/**< data put on overflow page */
 #define F_SUBDATA	 0x02			/**< data is a sub-database */
 #define F_DUPDATA	 0x04			/**< data has duplicates */
+/** @{ */
+/** Value flags are stored by the application, see #MDB_VALUE_COMPRESSED.
+ *	They are passed to the node functions in the low 16 bits of the node
+ *	flags, separately from the put flags, which use the same bit positions.
+ *	Only leaf nodes of databases without #MDB_DUPSORT and #MDB_DUPFIXED
+ *	carry them.
+ */
+#define F_COMPRESSED	MDB_VALUE_COMPRESSED	/**< data is compressed */
+#define F_USERBIT0		MDB_VALUE_USERBIT0		/**< application bit 0 */
+#define F_USERBIT1		MDB_VALUE_USERBIT1		/**< application bit 1 */
+#define F_USERBIT2		MDB_VALUE_USERBIT2		/**< application bit 2 */
+#define F_USERBIT3		MDB_VALUE_USERBIT3		/**< application bit 3 */
+#define F_USERBIT4		MDB_VALUE_USERBIT4		/**< application bit 4 */
+#define F_USERBIT5		MDB_VALUE_USERBIT5		/**< application bit 5 */
+#define F_USERBIT6		MDB_VALUE_USERBIT6		/**< application bit 6 */
+#define F_USERBIT7		MDB_VALUE_USERBIT7		/**< application bit 7 */
+#define F_USERBIT8		MDB_VALUE_USERBIT8		/**< application bit 8 */
+#define F_USERBIT9		MDB_VALUE_USERBIT9		/**< application bit 9 */
+#define F_USERBIT10		MDB_VALUE_USERBIT10		/**< application bit 10 */
+#define F_USERBIT11		MDB_VALUE_USERBIT11		/**< application bit 11 */
+/** All value flag bits */
+#define F_VALUEFLAGS	MDB_VALUE_FLAGMASK
+/** @} */
 
 /** valid flags for #mdb_node_add() */
 #define	NODE_ADD_FLAGS	(F_DUPDATA|F_SUBDATA|MDB_RESERVE|MDB_APPEND)
@@ -1547,7 +1572,7 @@ struct MDB_env {
 	/** me_txkey is set */
 #define	MDB_ENV_TXKEY	0x10000000U
 	/** fdatasync is unreliable */
-#define	MDB_FSYNCONLY	0x08000000U
+#define	MDB_FSYNCONLY	0x40000000U
 	uint32_t 	me_flags;		/**< @ref mdb_env */
 	unsigned int	me_psize;	/**< DB page size, inited from me_os_psize */
 	unsigned int	me_os_psize;	/**< OS page size, from #GET_PAGESIZE */
@@ -1781,49 +1806,31 @@ char *
 mdb_strerror(int err)
 {
 #ifdef _WIN32
-	/** HACK: pad 4KB on stack over the buf. Return system msgs in buf.
-	 *	This works as long as no function between the call to mdb_strerror
-	 *	and the actual use of the message uses more than 4K of stack.
-	 */
-#define MSGSIZE	1024
-#define PADSIZE	4096
-	char buf[MSGSIZE+PADSIZE], *ptr = buf;
+#ifdef _MSC_VER
+	static __declspec(thread) char buf[1024];
+#else
+	static __thread char buf[1024];
+#endif
 #endif
 	int i;
 	if (!err)
-		return ("Successful return: 0");
+		return "Successful return: 0";
 
 	if (err >= MDB_KEYEXIST && err <= MDB_LAST_ERRCODE) {
 		i = err - MDB_KEYEXIST;
 		return mdb_errstr[i];
 	}
 
-#ifdef _WIN32
-	/* These are the C-runtime error codes we use. The comment indicates
-	 * their numeric value, and the Win32 error they would correspond to
-	 * if the error actually came from a Win32 API. A major mess, we should
-	 * have used LMDB-specific error codes for everything.
-	 */
-	switch(err) {
-	case ENOENT:	/* 2, FILE_NOT_FOUND */
-	case EIO:		/* 5, ACCESS_DENIED */
-	case ENOMEM:	/* 12, INVALID_ACCESS */
-	case EACCES:	/* 13, INVALID_DATA */
-	case EBUSY:		/* 16, CURRENT_DIRECTORY */
-	case EINVAL:	/* 22, BAD_COMMAND */
-	case ENOSPC:	/* 28, OUT_OF_PAPER */
-		return strerror(err);
-	default:
-		;
-	}
-	buf[0] = 0;
-	FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM |
-		FORMAT_MESSAGE_IGNORE_INSERTS,
-		NULL, err, 0, ptr, MSGSIZE, NULL);
-	return ptr;
-#else
 	if (err < 0)
 		return "Invalid error code";
+
+#ifdef _WIN32
+	if (!FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM |
+		FORMAT_MESSAGE_IGNORE_INSERTS,
+		NULL, (DWORD)err, 0, buf, sizeof(buf), NULL))
+		return "Unknown Win32 error";
+	return buf;
+#else
 	return strerror(err);
 #endif
 }
@@ -2390,7 +2397,7 @@ mdb_page_spill(MDB_cursor *m0, MDB_val *key, MDB_val *data)
 	if (!txn->mt_spill_pgs) {
 		txn->mt_spill_pgs = mdb_midl_alloc(MDB_IDL_UM_MAX);
 		if (!txn->mt_spill_pgs)
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 	} else {
 		/* purge deleted slots */
 		MDB_IDL sl = txn->mt_spill_pgs;
@@ -2640,7 +2647,7 @@ mdb_page_alloc(MDB_cursor *mc, int num, MDB_page **mp)
 		i = idl[0];
 		if (!mop) {
 			if (!(env->me_pghead = mop = mdb_midl_alloc(i))) {
-				rc = ENOMEM;
+				rc = MDB_ERR_NO_MEMORY;
 				goto fail;
 			}
 		} else {
@@ -2688,7 +2695,7 @@ search_done:
 		np = (MDB_page *)(env->me_map + env->me_psize * pgno);
 	} else {
 		if (!(np = mdb_page_malloc(txn, num))) {
-			rc = ENOMEM;
+			rc = MDB_ERR_NO_MEMORY;
 			goto fail;
 		}
 	}
@@ -2769,7 +2776,7 @@ mdb_page_unspill(MDB_txn *txn, MDB_page *mp, MDB_page **ret)
 			} else {
 				np = mdb_page_malloc(txn, num);
 				if (!np)
-					return ENOMEM;
+					return MDB_ERR_NO_MEMORY;
 				if (num > 1)
 					memcpy(np, mp, num * env->me_psize);
 				else
@@ -2857,7 +2864,7 @@ mdb_page_touch(MDB_cursor *mc)
 		/* No - copy it */
 		np = mdb_page_malloc(txn, 1);
 		if (!np)
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		mid.mid = pgno;
 		mid.mptr = np;
 		rc = mdb_mid2l_insert(dl, &mid);
@@ -2905,7 +2912,7 @@ mdb_env_sync0(MDB_env *env, int force, pgno_t numpgs)
 {
 	int rc = 0;
 	if (env->me_flags & MDB_RDONLY)
-		return EACCES;
+		return MDB_ERR_ACCESS_DENIED;
 	if (force
 #ifndef _WIN32	/* Sync is normally achieved in Windows by doing WRITE_THROUGH writes */
 		|| !(env->me_flags & MDB_NOSYNC)
@@ -2958,7 +2965,7 @@ mdb_cursor_shadow(MDB_txn *src, MDB_txn *dst)
 			for (; mc; mc = bk->mc_next) {
 				bk = malloc(size);
 				if (!bk)
-					return ENOMEM;
+					return MDB_ERR_NO_MEMORY;
 				*bk = *mc;
 				mc->mc_backup = bk;
 				mc->mc_db = &dst->mt_dbs[i];
@@ -3224,7 +3231,7 @@ mdb_txn_renew(MDB_txn *txn)
 	int rc;
 
 	if (!txn || !F_ISSET(txn->mt_flags, MDB_TXN_RDONLY|MDB_TXN_FINISHED))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	rc = mdb_txn_renew0(txn);
 	if (rc == MDB_SUCCESS) {
@@ -3246,13 +3253,13 @@ mdb_txn_begin(MDB_env *env, MDB_txn *parent, unsigned int flags, MDB_txn **ret)
 	flags |= env->me_flags & MDB_WRITEMAP;
 
 	if (env->me_flags & MDB_RDONLY & ~flags) /* write txn in RDONLY env */
-		return EACCES;
+		return MDB_ERR_ACCESS_DENIED;
 
 	if (parent) {
 		/* Nested transactions: Max 1 child, write txns only, no writemap */
 		flags |= parent->mt_flags;
 		if (flags & (MDB_RDONLY|MDB_WRITEMAP|MDB_TXN_BLOCKED)) {
-			return (parent->mt_flags & MDB_TXN_RDONLY) ? EINVAL : MDB_BAD_TXN;
+			return (parent->mt_flags & MDB_TXN_RDONLY) ? MDB_ERR_INVALID_PARAMETER : MDB_BAD_TXN;
 		}
 		/* Child txns save MDB_pgstate and use own copy of cursors */
 		size = env->me_maxdbs * (sizeof(MDB_db)+sizeof(MDB_cursor *)+1);
@@ -3268,15 +3275,15 @@ mdb_txn_begin(MDB_env *env, MDB_txn *parent, unsigned int flags, MDB_txn **ret)
 		goto renew;
 	}
 	if ((txn = calloc(1, size)) == NULL) {
-		DPRINTF(("calloc: %s", strerror(errno)));
-		return ENOMEM;
+		DPRINTF(("calloc: %s", mdb_strerror(MDB_ERR_NO_MEMORY)));
+		return MDB_ERR_NO_MEMORY;
 	}
 #ifdef MDB_VL32
 	if (!parent) {
 		txn->mt_rpages = malloc(MDB_TRPAGE_SIZE * sizeof(MDB_ID3));
 		if (!txn->mt_rpages) {
 			free(txn);
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		}
 		txn->mt_rpages[0].mid = 0;
 		txn->mt_rpcheck = MDB_TRPAGE_SIZE/2;
@@ -3298,7 +3305,7 @@ mdb_txn_begin(MDB_env *env, MDB_txn *parent, unsigned int flags, MDB_txn **ret)
 		{
 			free(txn->mt_u.dirty_list);
 			free(txn);
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		}
 		txn->mt_txnid = parent->mt_txnid;
 		txn->mt_dirty_room = parent->mt_dirty_room;
@@ -3325,7 +3332,7 @@ mdb_txn_begin(MDB_env *env, MDB_txn *parent, unsigned int flags, MDB_txn **ret)
 			if (env->me_pghead)
 				memcpy(env->me_pghead, ntxn->mnt_pgstate.mf_pghead, size);
 			else
-				rc = ENOMEM;
+				rc = MDB_ERR_NO_MEMORY;
 		}
 		if (!rc)
 			rc = mdb_cursor_shadow(parent, txn);
@@ -3812,7 +3819,7 @@ mdb_page_flush(MDB_txn *txn, int keep)
 		int new_size = ovs * sizeof(OVERLAPPED);
 		ov = malloc(new_size);
 		if (ov == NULL)
-			return ENOMEM;
+			return MDB_ERR_NO_MEMORY;
 		int previous_size = env->ovs * sizeof(OVERLAPPED);
 		memcpy(ov, env->ov, previous_size); /* Copy previous OVERLAPPED data to retain event handles */
 		/* And clear rest of memory */
@@ -3875,7 +3882,7 @@ retry_write:
 					HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
 					if (!event) {
 						rc = ErrCode();
-						DPRINTF(("CreateEvent: %s", strerror(rc)));
+						DPRINTF(("CreateEvent: %s", mdb_strerror(rc)));
 						return rc;
 					}
 					this_ov->hEvent = event;
@@ -4014,7 +4021,7 @@ _mdb_txn_commit(MDB_txn *txn)
 	MDB_env	*env;
 
 	if (txn == NULL)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	/* mdb_txn_end() mode for a commit which writes nothing */
 	end_mode = MDB_END_EMPTY_COMMIT|MDB_END_UPDATE|MDB_END_SLOT|MDB_END_FREE;
@@ -4172,7 +4179,7 @@ _mdb_txn_commit(MDB_txn *txn)
 
 	if (txn != env->me_txn) {
 		DPUTS("attempt to commit unknown transaction");
-		rc = EINVAL;
+		rc = MDB_ERR_INVALID_PARAMETER;
 		goto fail;
 	}
 
@@ -4288,7 +4295,7 @@ mdb_env_read_header(MDB_env *env, int prev, MDB_meta *meta)
 #endif
 		if (rc != Size) {
 			if (rc == 0 && off == 0)
-				return ENOENT;
+				return MDB_ERR_FILE_NOT_FOUND;
 			rc = rc < 0 ? (int) ErrCode() : MDB_INVALID;
 			DPRINTF(("read: %s", mdb_strerror(rc)));
 			return rc;
@@ -4365,7 +4372,7 @@ mdb_env_init_meta(MDB_env *env, MDB_meta *meta)
 
 	p = calloc(NUM_METAS, psize);
 	if (!p)
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 	p->mp_pgno = 0;
 	p->mp_flags = P_META;
 	*(MDB_meta *)METADATA(p) = *meta;
@@ -4381,7 +4388,7 @@ mdb_env_init_meta(MDB_env *env, MDB_meta *meta)
 	else if ((unsigned) len == psize * NUM_METAS)
 		rc = MDB_SUCCESS;
 	else
-		rc = ENOSPC;
+		rc = MDB_ERR_DISK_FULL;
 	free(p);
 	return rc;
 }
@@ -4484,7 +4491,7 @@ retry_write:
 	rc = pwrite(mfd, ptr, len, off);
 #endif
 	if (rc != len) {
-		rc = rc < 0 ? ErrCode() : EIO;
+		rc = rc < 0 ? ErrCode() : MDB_ERR_WRITE_FAULT;
 #ifndef _WIN32
 		if (rc == EINTR)
 			goto retry_write;
@@ -4553,7 +4560,7 @@ mdb_env_create(MDB_env **env)
 
 	e = calloc(1, sizeof(MDB_env));
 	if (!e)
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 
 	e->me_maxreaders = DEFAULT_READERS;
 	e->me_maxdbs = e->me_numdbs = CORE_DBS;
@@ -4689,7 +4696,7 @@ mdb_env_map(MDB_env *env, void *addr)
 	 * instead unmap existing pages to make room for the new map.
 	 */
 	if (addr && env->me_map != addr)
-		return EBUSY;	/* TODO: Make a new MDB_* error code? */
+		return MDB_ERR_BUSY;	/* TODO: Make a new MDB_* error code? */
 #endif
 
 	p = (MDB_page *)env->me_map;
@@ -4712,7 +4719,7 @@ mdb_env_set_mapsize(MDB_env *env, mdb_size_t size)
 		int rc;
 #endif
 		if (env->me_txn)
-			return EINVAL;
+			return MDB_ERR_INVALID_PARAMETER;
 		meta = mdb_env_pick_meta(env);
 		if (!size)
 			size = meta->mm_mapsize;
@@ -4745,7 +4752,7 @@ int ESECT
 mdb_env_set_maxdbs(MDB_env *env, MDB_dbi dbs)
 {
 	if (env->me_map)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	env->me_maxdbs = dbs + CORE_DBS;
 	MDB_TRACE(("%p, %u", env, dbs));
 	return MDB_SUCCESS;
@@ -4755,7 +4762,7 @@ int ESECT
 mdb_env_set_maxreaders(MDB_env *env, unsigned int readers)
 {
 	if (env->me_map || readers < 1)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	env->me_maxreaders = readers;
 	MDB_TRACE(("%p, %u", env, readers));
 	return MDB_SUCCESS;
@@ -4765,7 +4772,7 @@ int ESECT
 mdb_env_get_maxreaders(MDB_env *env, unsigned int *readers)
 {
 	if (!env || !readers)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	*readers = env->me_maxreaders;
 	return MDB_SUCCESS;
 }
@@ -4812,9 +4819,9 @@ typedef struct MDB_name {
 
 /** Filename suffixes [datafile,lockfile][without,with MDB_NOSUBDIR] */
 static const mdb_nchar_t *const mdb_suffixes[3][2] = {
-	{ MDB_NAME("/data.mdb"),      MDB_NAME("")      },
-	{ MDB_NAME("/lock.mdb"),      MDB_NAME("-lock") },
-	{ MDB_NAME("/data.mdb:lock"), MDB_NAME(":lock") }
+	{ MDB_NAME("/DATA"),      MDB_NAME("")      },
+	{ MDB_NAME("/LOCK"),      MDB_NAME(".lock") },
+	{ MDB_NAME("/DATA:LOCK"), MDB_NAME(":LOCK") }
 };
 
 #define MDB_SUFFLEN 14	/**< Max string length in #mdb_suffixes[] */
@@ -4843,7 +4850,7 @@ mdb_fname_init(const char *path, unsigned envflags, MDB_name *fname)
 		strcpy(fname->mn_val, path);
 	}
 	else
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 	return MDB_SUCCESS;
 #endif
 }
@@ -5080,7 +5087,7 @@ mdb_env_open2(MDB_env *env, int prev)
 #endif
 
 	if ((i = mdb_env_read_header(env, prev, &meta)) != 0) {
-		if (i != ENOENT)
+		if (i != MDB_ERR_FILE_NOT_FOUND)
 			return i;
 		DPUTS("new mdbenv");
 		newenv = 1;
@@ -5694,7 +5701,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 	MDB_name fname;
 
 	if (env->me_fd!=INVALID_HANDLE_VALUE || (flags & ~(CHANGEABLE|CHANGELESS)))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 #ifdef MDB_VL32
 	if (flags & MDB_WRITEMAP) {
@@ -5703,7 +5710,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 	}
 	if (flags & MDB_FIXEDMAP) {
 		/* cannot support FIXEDMAP */
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	}
 #endif
 	flags |= env->me_flags;
@@ -5733,7 +5740,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 	} else {
 		if (!((env->me_free_pgs = mdb_midl_alloc(MDB_IDL_UM_MAX)) &&
 			  (env->me_dirty_list = calloc(MDB_IDL_UM_SIZE, sizeof(MDB_ID2)))))
-			rc = ENOMEM;
+			rc = MDB_ERR_NO_MEMORY;
 	}
 
 	env->me_flags = flags;
@@ -5744,7 +5751,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 	{
 		env->me_rpages = malloc(MDB_ERPAGE_SIZE * sizeof(MDB_ID3));
 		if (!env->me_rpages) {
-			rc = ENOMEM;
+			rc = MDB_ERR_NO_MEMORY;
 			goto leave;
 		}
 		env->me_rpages[0].mid = 0;
@@ -5757,7 +5764,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 	env->me_dbflags = calloc(env->me_maxdbs, sizeof(uint16_t));
 	env->me_dbiseqs = calloc(env->me_maxdbs, sizeof(unsigned int));
 	if (!(env->me_dbxs && env->me_path && env->me_dbflags && env->me_dbiseqs)) {
-		rc = ENOMEM;
+		rc = MDB_ERR_NO_MEMORY;
 		goto leave;
 	}
 	env->me_dbxs[FREE_DBI].md_cmp = mdb_cmp_long; /* aligned MDB_INTEGERKEY */
@@ -5768,7 +5775,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 		if (rc)
 			goto leave;
 		if ((flags & MDB_PREVSNAPSHOT) && !excl) {
-			rc = EAGAIN;
+			rc = MDB_ERR_LOCK_VIOLATION;
 			goto leave;
 		}
 	}
@@ -5821,7 +5828,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 				txn->mt_rpages = malloc(MDB_TRPAGE_SIZE * sizeof(MDB_ID3));
 				if (!txn->mt_rpages) {
 					free(txn);
-					rc = ENOMEM;
+					rc = MDB_ERR_NO_MEMORY;
 					goto leave;
 				}
 				txn->mt_rpages[0].mid = 0;
@@ -5831,7 +5838,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 				txn->mt_flags = MDB_TXN_FINISHED;
 				env->me_txn0 = txn;
 			} else {
-				rc = ENOMEM;
+				rc = MDB_ERR_NO_MEMORY;
 			}
 		}
 	}
@@ -6932,9 +6939,63 @@ mdb_node_read(MDB_cursor *mc, MDB_node *leaf, MDB_val *data)
 	return MDB_SUCCESS;
 }
 
+/** Return the value flags of the leaf node the cursor is positioned on.
+ * @param[in] mc A positioned cursor on a database that stores value flags.
+ * @param[out] vflags The #MDB_VALUE_FLAGMASK bits of the node.
+ * @return 0 on success, #MDB_INCOMPATIBLE if the database has duplicate
+ * data, #MDB_NOTFOUND if the cursor is not on an item.
+ */
+static int
+mdb_leaf_valueflags(MDB_cursor *mc, unsigned int *vflags)
+{
+	MDB_page	*mp;
+	MDB_node	*leaf;
+
+	if (mc->mc_db->md_flags & (MDB_DUPSORT|MDB_DUPFIXED))
+		return MDB_INCOMPATIBLE;
+
+	if (!(mc->mc_flags & C_INITIALIZED))
+		return MDB_ERR_INVALID_PARAMETER;
+
+	if (!mc->mc_snum)
+		return MDB_NOTFOUND;
+
+	mp = mc->mc_pg[mc->mc_top];
+	if (!IS_LEAF(mp) || IS_LEAF2(mp))
+		return MDB_CORRUPTED;
+
+	if (mc->mc_ki[mc->mc_top] >= NUMKEYS(mp))
+		return MDB_NOTFOUND;
+
+	leaf = NODEPTR(mp, mc->mc_ki[mc->mc_top]);
+	*vflags = leaf->mn_flags & F_VALUEFLAGS;
+	return MDB_SUCCESS;
+}
+
+int
+mdb_cursor_valueflags(MDB_cursor *mc, unsigned int *vflags)
+{
+	if (mc == NULL || vflags == NULL)
+		return MDB_ERR_INVALID_PARAMETER;
+
+	*vflags = 0;
+
+	if (mc->mc_txn->mt_flags & MDB_TXN_BLOCKED)
+		return MDB_BAD_TXN;
+
+	return mdb_leaf_valueflags(mc, vflags);
+}
+
 int
 mdb_get(MDB_txn *txn, MDB_dbi dbi,
     MDB_val *key, MDB_val *data)
+{
+	return mdb_get_ex(txn, dbi, key, data, NULL);
+}
+
+int
+mdb_get_ex(MDB_txn *txn, MDB_dbi dbi,
+    MDB_val *key, MDB_val *data, unsigned int *vflags)
 {
 	MDB_cursor	mc;
 	MDB_xcursor	mx;
@@ -6944,13 +7005,21 @@ mdb_get(MDB_txn *txn, MDB_dbi dbi,
 	DPRINTF(("===> get db %u key [%s]", dbi, DKEY(key)));
 
 	if (!key || !data || !TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (txn->mt_flags & MDB_TXN_BLOCKED)
 		return MDB_BAD_TXN;
 
+	if (vflags)
+		*vflags = 0;
+
 	mdb_cursor_init(&mc, txn, dbi, &mx);
+	if (vflags && (mc.mc_db->md_flags & (MDB_DUPSORT|MDB_DUPFIXED)))
+		return MDB_INCOMPATIBLE;
+
 	rc = mdb_cursor_set(&mc, key, data, MDB_SET, &exact);
+	if (rc == MDB_SUCCESS && vflags)
+		rc = mdb_leaf_valueflags(&mc, vflags);
 	/* unref all the pages when MDB_VL32 - caller must copy the data
 	 * before doing anything else
 	 */
@@ -7495,7 +7564,7 @@ mdb_cursor_get(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 	int		 (*mfunc)(MDB_cursor *mc, MDB_val *key, MDB_val *data);
 
 	if (mc == NULL)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (mc->mc_txn->mt_flags & MDB_TXN_BLOCKED)
 		return MDB_BAD_TXN;
@@ -7503,7 +7572,7 @@ mdb_cursor_get(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 	switch (op) {
 	case MDB_GET_CURRENT:
 		if (!(mc->mc_flags & C_INITIALIZED)) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 		} else {
 			MDB_page *mp = mc->mc_pg[mc->mc_top];
 			int nkeys = NUMKEYS(mp);
@@ -7532,7 +7601,7 @@ mdb_cursor_get(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 	case MDB_GET_BOTH:
 	case MDB_GET_BOTH_RANGE:
 		if (data == NULL) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 			break;
 		}
 		if (mc->mc_xcursor == NULL) {
@@ -7544,7 +7613,7 @@ mdb_cursor_get(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 	case MDB_SET_KEY:
 	case MDB_SET_RANGE:
 		if (key == NULL) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 		} else {
 			rc = mdb_cursor_set(mc, key, data, op,
 				op == MDB_SET_RANGE ? NULL : &exact);
@@ -7552,7 +7621,7 @@ mdb_cursor_get(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 		break;
 	case MDB_GET_MULTIPLE:
 		if (data == NULL || !(mc->mc_flags & C_INITIALIZED)) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 			break;
 		}
 		if (!(mc->mc_db->md_flags & MDB_DUPFIXED)) {
@@ -7566,7 +7635,7 @@ mdb_cursor_get(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 		goto fetchm;
 	case MDB_NEXT_MULTIPLE:
 		if (data == NULL) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 			break;
 		}
 		if (!(mc->mc_db->md_flags & MDB_DUPFIXED)) {
@@ -7590,7 +7659,7 @@ fetchm:
 		break;
 	case MDB_PREV_MULTIPLE:
 		if (data == NULL) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 			break;
 		}
 		if (!(mc->mc_db->md_flags & MDB_DUPFIXED)) {
@@ -7629,7 +7698,7 @@ fetchm:
 		mfunc = mdb_cursor_first;
 	mmove:
 		if (data == NULL || !(mc->mc_flags & C_INITIALIZED)) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 			break;
 		}
 		if (mc->mc_xcursor == NULL) {
@@ -7651,7 +7720,7 @@ fetchm:
 			}
 		}
 		if (!(mc->mc_xcursor->mx_cursor.mc_flags & C_INITIALIZED)) {
-			rc = EINVAL;
+			rc = MDB_ERR_INVALID_PARAMETER;
 			break;
 		}
 		rc = mfunc(&mc->mc_xcursor->mx_cursor, data, NULL);
@@ -7664,7 +7733,7 @@ fetchm:
 		goto mmove;
 	default:
 		DPRINTF(("unhandled/unimplemented cursor operation %u", op));
-		rc = EINVAL;
+		rc = MDB_ERR_INVALID_PARAMETER;
 		break;
 	}
 
@@ -7723,8 +7792,8 @@ mdb_subdb_adjust(MDB_cursor *mc, const void *vold, MDB_db *new)
 #define MDB_NOSPILL	0x8000
 
 static int
-_mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
-    unsigned int flags)
+_mdb_cursor_put_ex(MDB_cursor *mc, MDB_val *key, MDB_val *data,
+    unsigned int flags, unsigned int vflags)
 {
 	MDB_env		*env;
 	MDB_node	*leaf = NULL;
@@ -7740,7 +7809,7 @@ _mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 	DKBUF;
 
 	if (mc == NULL || key == NULL)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	env = mc->mc_txn->mt_env;
 
@@ -7766,8 +7835,16 @@ _mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 	nospill = flags & MDB_NOSPILL;
 	flags &= ~MDB_NOSPILL;
 
+	if (vflags) {
+		if (vflags & ~F_VALUEFLAGS)
+			return MDB_ERR_INVALID_PARAMETER;
+		if ((mc->mc_flags & C_SUB) ||
+			(mc->mc_db->md_flags & (MDB_DUPSORT|MDB_DUPFIXED)))
+			return MDB_INCOMPATIBLE;
+	}
+
 	if (mc->mc_txn->mt_flags & (MDB_TXN_RDONLY|MDB_TXN_BLOCKED))
-		return (mc->mc_txn->mt_flags & MDB_TXN_RDONLY) ? EACCES : MDB_BAD_TXN;
+		return (mc->mc_txn->mt_flags & MDB_TXN_RDONLY) ? MDB_ERR_ACCESS_DENIED : MDB_BAD_TXN;
 
 	if (key->mv_size-1 >= ENV_MAXKEY(env))
 		return MDB_BAD_VALSIZE;
@@ -7787,7 +7864,7 @@ _mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 
 	if (flags & MDB_CURRENT) {
 		if (!(mc->mc_flags & C_INITIALIZED))
-			return EINVAL;
+			return MDB_ERR_INVALID_PARAMETER;
 		rc = MDB_SUCCESS;
 	} else if (mc->mc_db->md_root == P_INVALID) {
 		/* new database, cursor has nothing to point to */
@@ -8087,7 +8164,7 @@ current:
 					MDB_page *np = mdb_page_malloc(mc->mc_txn, ovpages);
 					MDB_ID2 id2;
 					if (!np)
-						return ENOMEM;
+						return MDB_ERR_NO_MEMORY;
 					id2.mid = pg;
 					id2.mptr = np;
 					/* Note - this page is already counted in parent's dirty_room */
@@ -8111,6 +8188,7 @@ current:
 					omp = np;
 				}
 				SETDSZ(leaf, data->mv_size);
+				leaf->mn_flags = (unsigned short)((leaf->mn_flags & ~F_VALUEFLAGS) | vflags);
 				if (F_ISSET(flags, MDB_RESERVE))
 					data->mv_data = METADATA(omp);
 				else
@@ -8121,6 +8199,8 @@ current:
 			if ((rc2 = mdb_ovpage_free(mc, omp)) != MDB_SUCCESS)
 				return rc2;
 		} else if (data->mv_size == olddata.mv_size) {
+			if (!(mc->mc_flags & C_SUB))
+				leaf->mn_flags = (unsigned short)((leaf->mn_flags & ~F_VALUEFLAGS) | vflags);
 			/* same size, just replace it. Note that we could
 			 * also reuse this node if the new data is smaller,
 			 * but instead we opt to shrink the node in that case.
@@ -8144,7 +8224,7 @@ new_ksize:
 	rdata = data;
 
 new_sub:
-	nflags = flags & NODE_ADD_FLAGS;
+	nflags = (flags & NODE_ADD_FLAGS) | vflags;
 	nsize = IS_LEAF2(mc->mc_pg[mc->mc_top]) ? key->mv_size : mdb_leaf_size(env, key, rdata);
 	if (SIZELEFT(mc->mc_pg[mc->mc_top]) < nsize) {
 		if (( flags & (F_DUPDATA|F_SUBDATA)) == F_DUPDATA )
@@ -8270,13 +8350,27 @@ bad_sub:
 	return rc;
 }
 
+static int
+_mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
+    unsigned int flags)
+{
+	return _mdb_cursor_put_ex(mc, key, data, flags, 0);
+}
+
 int
 mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
     unsigned int flags)
 {
+	return mdb_cursor_put_ex(mc, key, data, flags, 0);
+}
+
+int
+mdb_cursor_put_ex(MDB_cursor *mc, MDB_val *key, MDB_val *data,
+    unsigned int flags, unsigned int vflags)
+{
 	DKBUF;
 	DDBUF;
-	int rc = _mdb_cursor_put(mc, key, data, flags);
+	int rc = _mdb_cursor_put_ex(mc, key, data, flags, vflags);
 	MDB_TRACE(("%p, %"Z"u[%s], %"Z"u%s, %u",
 		mc, key ? key->mv_size:0, DKEY(key), data ? data->mv_size:0,
 			data ? mdb_dval(mc->mc_txn, mc->mc_dbi, data, dbuf):"", flags));
@@ -8291,10 +8385,10 @@ _mdb_cursor_del(MDB_cursor *mc, unsigned int flags)
 	int rc;
 
 	if (mc->mc_txn->mt_flags & (MDB_TXN_RDONLY|MDB_TXN_BLOCKED))
-		return (mc->mc_txn->mt_flags & MDB_TXN_RDONLY) ? EACCES : MDB_BAD_TXN;
+		return (mc->mc_txn->mt_flags & MDB_TXN_RDONLY) ? MDB_ERR_ACCESS_DENIED : MDB_BAD_TXN;
 
 	if (!(mc->mc_flags & C_INITIALIZED))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (mc->mc_ki[mc->mc_top] >= NUMKEYS(mc->mc_pg[mc->mc_top]))
 		return MDB_NOTFOUND;
@@ -8495,7 +8589,7 @@ mdb_branch_size(MDB_env *env, MDB_val *key)
  * @param[in] flags Flags for the node.
  * @return 0 on success, non-zero on failure. Possible errors are:
  * <ul>
- *	<li>ENOMEM - failed to allocate overflow pages for the node.
+ *	<li>MDB_ERR_NO_MEMORY - failed to allocate overflow pages for the node.
  *	<li>MDB_PAGE_FULL - there is insufficient room in the page. This error
  *	should never happen since all callers already calculate the
  *	page's free space before calling this function.
@@ -8870,13 +8964,13 @@ mdb_cursor_open(MDB_txn *txn, MDB_dbi dbi, MDB_cursor **ret)
 	size_t size = sizeof(MDB_cursor);
 
 	if (!ret || !TXN_DBI_EXIST(txn, dbi, DB_VALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (txn->mt_flags & MDB_TXN_BLOCKED)
 		return MDB_BAD_TXN;
 
 	if (dbi == FREE_DBI && !F_ISSET(txn->mt_flags, MDB_TXN_RDONLY))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (txn->mt_dbs[dbi].md_flags & MDB_DUPSORT)
 		size += sizeof(MDB_xcursor);
@@ -8889,7 +8983,7 @@ mdb_cursor_open(MDB_txn *txn, MDB_dbi dbi, MDB_cursor **ret)
 			mc->mc_flags |= C_UNTRACK;
 		}
 	} else {
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 	}
 
 	MDB_TRACE(("%p, %u = %p", txn, dbi, mc));
@@ -8902,10 +8996,10 @@ int
 mdb_cursor_renew(MDB_txn *txn, MDB_cursor *mc)
 {
 	if (!mc || !TXN_DBI_EXIST(txn, mc->mc_dbi, DB_VALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if ((mc->mc_flags & C_UNTRACK) || txn->mt_cursors)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (txn->mt_flags & MDB_TXN_BLOCKED)
 		return MDB_BAD_TXN;
@@ -8921,7 +9015,7 @@ mdb_cursor_count(MDB_cursor *mc, mdb_size_t *countp)
 	MDB_node	*leaf;
 
 	if (mc == NULL || countp == NULL)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (mc->mc_xcursor == NULL)
 		return MDB_INCOMPATIBLE;
@@ -8930,7 +9024,7 @@ mdb_cursor_count(MDB_cursor *mc, mdb_size_t *countp)
 		return MDB_BAD_TXN;
 
 	if (!(mc->mc_flags & C_INITIALIZED))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (!mc->mc_snum)
 		return MDB_NOTFOUND;
@@ -8946,7 +9040,7 @@ mdb_cursor_count(MDB_cursor *mc, mdb_size_t *countp)
 		*countp = 1;
 	} else {
 		if (!(mc->mc_xcursor->mx_cursor.mc_flags & C_INITIALIZED))
-			return EINVAL;
+			return MDB_ERR_INVALID_PARAMETER;
 
 		*countp = mc->mc_xcursor->mx_db.md_entries;
 	}
@@ -9776,10 +9870,10 @@ mdb_del(MDB_txn *txn, MDB_dbi dbi,
 	DKBUF;
 	DDBUF;
 	if (!key || !TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (txn->mt_flags & (MDB_TXN_RDONLY|MDB_TXN_BLOCKED))
-		return (txn->mt_flags & MDB_TXN_RDONLY) ? EACCES : MDB_BAD_TXN;
+		return (txn->mt_flags & MDB_TXN_RDONLY) ? MDB_ERR_ACCESS_DENIED : MDB_BAD_TXN;
 
 	if (!F_ISSET(txn->mt_dbs[dbi].md_flags, MDB_DUPSORT)) {
 		/* must ignore any data */
@@ -9982,7 +10076,7 @@ mdb_page_split(MDB_cursor *mc, MDB_val *newkey, MDB_val *newdata, pgno_t newpgno
 			/* grab a page to hold a temporary copy */
 			copy = mdb_page_malloc(mc->mc_txn, 1);
 			if (copy == NULL) {
-				rc = ENOMEM;
+				rc = MDB_ERR_NO_MEMORY;
 				goto done;
 			}
 			copy->mp_pgno  = mp->mp_pgno;
@@ -10269,6 +10363,13 @@ int
 mdb_put(MDB_txn *txn, MDB_dbi dbi,
     MDB_val *key, MDB_val *data, unsigned int flags)
 {
+	return mdb_put_ex(txn, dbi, key, data, flags, 0);
+}
+
+int
+mdb_put_ex(MDB_txn *txn, MDB_dbi dbi,
+    MDB_val *key, MDB_val *data, unsigned int flags, unsigned int vflags)
+{
 	MDB_cursor mc;
 	MDB_xcursor mx;
 	int rc;
@@ -10276,20 +10377,20 @@ mdb_put(MDB_txn *txn, MDB_dbi dbi,
 	DDBUF;
 
 	if (!key || !data || !TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (flags & ~(MDB_NOOVERWRITE|MDB_NODUPDATA|MDB_RESERVE|MDB_APPEND|MDB_APPENDDUP))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (txn->mt_flags & (MDB_TXN_RDONLY|MDB_TXN_BLOCKED))
-		return (txn->mt_flags & MDB_TXN_RDONLY) ? EACCES : MDB_BAD_TXN;
+		return (txn->mt_flags & MDB_TXN_RDONLY) ? MDB_ERR_ACCESS_DENIED : MDB_BAD_TXN;
 
 	MDB_TRACE(("%p, %u, %"Z"u[%s], %"Z"u%s, %u",
 		txn, dbi, key ? key->mv_size:0, DKEY(key), data->mv_size, mdb_dval(txn, dbi, data, dbuf), flags));
 	mdb_cursor_init(&mc, txn, dbi, &mx);
 	mc.mc_next = txn->mt_cursors[dbi];
 	txn->mt_cursors[dbi] = &mc;
-	rc = _mdb_cursor_put(&mc, key, data, flags);
+	rc = _mdb_cursor_put_ex(&mc, key, data, flags, vflags);
 	txn->mt_cursors[dbi] = mc.mc_next;
 	return rc;
 }
@@ -10370,7 +10471,7 @@ again:
 				wsize -= len;
 				continue;
 			} else {
-				rc = EIO;
+				rc = MDB_ERR_WRITE_FAULT;
 				break;
 			}
 		}
@@ -10449,7 +10550,7 @@ mdb_env_cwalk(mdb_copy *my, pgno_t *pg, int flags)
 	/* Make cursor pages writable */
 	buf = ptr = malloc(my->mc_env->me_psize * mc.mc_snum);
 	if (buf == NULL)
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 
 	for (i=0; i<mc.mc_top; i++) {
 		mdb_page_copy((MDB_page *)ptr, mc.mc_pg[i], my->mc_env->me_psize);
@@ -10597,8 +10698,7 @@ mdb_env_copyfd1(MDB_env *env, HANDLE fd)
 	}
 	my.mc_wbuf[0] = _aligned_malloc(MDB_WBUF*2, env->me_os_psize);
 	if (my.mc_wbuf[0] == NULL) {
-		/* _aligned_malloc() sets errno, but we use Windows error codes */
-		rc = ERROR_NOT_ENOUGH_MEMORY;
+		rc = MDB_ERR_NO_MEMORY;
 		goto done;
 	}
 #else
@@ -10764,7 +10864,7 @@ mdb_env_copyfd0(MDB_env *env, HANDLE fd)
 			continue;
 		} else {
 			/* Non-blocking or async handles are not supported */
-			rc = EIO;
+			rc = MDB_ERR_WRITE_FAULT;
 			break;
 		}
 	}
@@ -10798,7 +10898,7 @@ mdb_env_copyfd0(MDB_env *env, HANDLE fd)
 			wsize -= len;
 			continue;
 		} else {
-			rc = EIO;
+			rc = MDB_ERR_WRITE_FAULT;
 			break;
 		}
 	}
@@ -10853,7 +10953,7 @@ int ESECT
 mdb_env_set_flags(MDB_env *env, unsigned int flag, int onoff)
 {
 	if (flag & ~CHANGEABLE)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	if (onoff)
 		env->me_flags |= flag;
 	else
@@ -10865,7 +10965,7 @@ int ESECT
 mdb_env_get_flags(MDB_env *env, unsigned int *arg)
 {
 	if (!env || !arg)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	*arg = env->me_flags & (CHANGEABLE|CHANGELESS);
 	return MDB_SUCCESS;
@@ -10875,7 +10975,7 @@ int ESECT
 mdb_env_set_userctx(MDB_env *env, void *ctx)
 {
 	if (!env)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	env->me_userctx = ctx;
 	return MDB_SUCCESS;
 }
@@ -10890,7 +10990,7 @@ int ESECT
 mdb_env_set_assert(MDB_env *env, MDB_assert_func *func)
 {
 	if (!env)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 #ifndef NDEBUG
 	env->me_assert_func = func;
 #endif
@@ -10901,7 +11001,7 @@ int ESECT
 mdb_env_get_path(MDB_env *env, const char **arg)
 {
 	if (!env || !arg)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	*arg = env->me_path;
 	return MDB_SUCCESS;
@@ -10911,7 +11011,7 @@ int ESECT
 mdb_env_get_fd(MDB_env *env, mdb_filehandle_t *arg)
 {
 	if (!env || !arg)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	*arg = env->me_fd;
 	return MDB_SUCCESS;
@@ -10942,7 +11042,7 @@ mdb_env_stat(MDB_env *env, MDB_stat *arg)
 	MDB_meta *meta;
 
 	if (env == NULL || arg == NULL)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	meta = mdb_env_pick_meta(env);
 
@@ -10955,7 +11055,7 @@ mdb_env_info(MDB_env *env, MDB_envinfo *arg)
 	MDB_meta *meta;
 
 	if (env == NULL || arg == NULL)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	meta = mdb_env_pick_meta(env);
 	arg->me_mapaddr = meta->mm_address;
@@ -11003,7 +11103,7 @@ int mdb_dbi_open(MDB_txn *txn, const char *name, unsigned int flags, MDB_dbi *db
 	size_t len;
 
 	if (flags & ~VALID_FLAGS)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	if (txn->mt_flags & MDB_TXN_BLOCKED)
 		return MDB_BAD_TXN;
 
@@ -11066,12 +11166,12 @@ int mdb_dbi_open(MDB_txn *txn, const char *name, unsigned int flags, MDB_dbi *db
 		if (rc != MDB_NOTFOUND || !(flags & MDB_CREATE))
 			return rc;
 		if (F_ISSET(txn->mt_flags, MDB_TXN_RDONLY))
-			return EACCES;
+			return MDB_ERR_ACCESS_DENIED;
 	}
 
 	/* Done here so we cannot fail after creating a new DB */
 	if ((namedup = strdup(name)) == NULL)
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 
 	if (rc) {
 		/* MDB_NOTFOUND and MDB_CREATE: Create new DB */
@@ -11116,7 +11216,7 @@ int ESECT
 mdb_stat(MDB_txn *txn, MDB_dbi dbi, MDB_stat *arg)
 {
 	if (!arg || !TXN_DBI_EXIST(txn, dbi, DB_VALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (txn->mt_flags & MDB_TXN_BLOCKED)
 		return MDB_BAD_TXN;
@@ -11151,7 +11251,7 @@ int mdb_dbi_flags(MDB_txn *txn, MDB_dbi dbi, unsigned int *flags)
 {
 	/* We could return the flags for the FREE_DBI too but what's the point? */
 	if (!TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	*flags = txn->mt_dbs[dbi].md_flags & PERSISTENT_FLAGS;
 	return MDB_SUCCESS;
 }
@@ -11268,10 +11368,10 @@ int mdb_drop(MDB_txn *txn, MDB_dbi dbi, int del)
 	int rc;
 
 	if ((unsigned)del > 1 || !TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	if (F_ISSET(txn->mt_flags, MDB_TXN_RDONLY))
-		return EACCES;
+		return MDB_ERR_ACCESS_DENIED;
 
 	if (TXN_DBI_CHANGED(txn, dbi))
 		return MDB_BAD_DBI;
@@ -11317,7 +11417,7 @@ leave:
 int mdb_set_compare(MDB_txn *txn, MDB_dbi dbi, MDB_cmp_func *cmp)
 {
 	if (!TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	txn->mt_dbxs[dbi].md_cmp = cmp;
 	return MDB_SUCCESS;
@@ -11326,7 +11426,7 @@ int mdb_set_compare(MDB_txn *txn, MDB_dbi dbi, MDB_cmp_func *cmp)
 int mdb_set_dupsort(MDB_txn *txn, MDB_dbi dbi, MDB_cmp_func *cmp)
 {
 	if (!TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	txn->mt_dbxs[dbi].md_dcmp = cmp;
 	return MDB_SUCCESS;
@@ -11335,7 +11435,7 @@ int mdb_set_dupsort(MDB_txn *txn, MDB_dbi dbi, MDB_cmp_func *cmp)
 int mdb_set_relfunc(MDB_txn *txn, MDB_dbi dbi, MDB_rel_func *rel)
 {
 	if (!TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	txn->mt_dbxs[dbi].md_rel = rel;
 	return MDB_SUCCESS;
@@ -11344,7 +11444,7 @@ int mdb_set_relfunc(MDB_txn *txn, MDB_dbi dbi, MDB_rel_func *rel)
 int mdb_set_relctx(MDB_txn *txn, MDB_dbi dbi, void *ctx)
 {
 	if (!TXN_DBI_EXIST(txn, dbi, DB_USRVALID))
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 
 	txn->mt_dbxs[dbi].md_relctx = ctx;
 	return MDB_SUCCESS;
@@ -11438,7 +11538,7 @@ int ESECT
 mdb_reader_check(MDB_env *env, int *dead)
 {
 	if (!env)
-		return EINVAL;
+		return MDB_ERR_INVALID_PARAMETER;
 	if (dead)
 		*dead = 0;
 	return env->me_txns ? mdb_reader_check0(env, 0, dead) : MDB_SUCCESS;
@@ -11457,7 +11557,7 @@ mdb_reader_check0(MDB_env *env, int rlocked, int *dead)
 	rdrs = env->me_txns->mti_numreaders;
 	pids = malloc((rdrs+1) * sizeof(MDB_PID_T));
 	if (!pids)
-		return ENOMEM;
+		return MDB_ERR_NO_MEMORY;
 	pids[0] = 0;
 	mr = env->me_txns->mti_readers;
 	for (i=0; i<rdrs; i++) {
@@ -11565,7 +11665,7 @@ utf8_to_utf16(const char *src, MDB_name *dst, int xtra)
 		if (!result) {
 			result = malloc(sizeof(wchar_t) * (need + xtra));
 			if (!result)
-				return ENOMEM;
+				return MDB_ERR_NO_MEMORY;
 			continue;
 		}
 		dst->mn_alloced = 1;

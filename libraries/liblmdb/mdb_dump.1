@@ -29,6 +29,11 @@ standard output using a portable flat-text format
 understood by the
 .BR mdb_load (1)
 utility.
+
+For a database without duplicate data, an item that carries value flags
+is followed by a line of the form
+.BR valueflags=\fIhex\fP .
+Items without value flags have no such line.
 .SH OPTIONS
 .TP
 .BR \-V

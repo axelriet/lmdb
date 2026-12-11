@@ -29,6 +29,29 @@
 
 #include "lmdb.h"
 
+/* LMDB-generated errors use the same namespace as operating system errors. */
+#ifdef _WIN32
+#include <winerror.h>
+#define MDB_ERR_INVALID_PARAMETER	ERROR_INVALID_PARAMETER
+#define MDB_ERR_NO_MEMORY		ERROR_OUTOFMEMORY
+#define MDB_ERR_ACCESS_DENIED		ERROR_ACCESS_DENIED
+#define MDB_ERR_BUSY			ERROR_BUSY
+#define MDB_ERR_WRITE_FAULT		ERROR_WRITE_FAULT
+#define MDB_ERR_FILE_NOT_FOUND		ERROR_FILE_NOT_FOUND
+#define MDB_ERR_LOCK_VIOLATION		ERROR_LOCK_VIOLATION
+#define MDB_ERR_DISK_FULL		ERROR_DISK_FULL
+#else
+#include <errno.h>
+#define MDB_ERR_INVALID_PARAMETER	EINVAL
+#define MDB_ERR_NO_MEMORY		ENOMEM
+#define MDB_ERR_ACCESS_DENIED		EACCES
+#define MDB_ERR_BUSY			EBUSY
+#define MDB_ERR_WRITE_FAULT		EIO
+#define MDB_ERR_FILE_NOT_FOUND		ENOENT
+#define MDB_ERR_LOCK_VIOLATION		EAGAIN
+#define MDB_ERR_DISK_FULL		ENOSPC
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -107,21 +130,21 @@ void mdb_midl_shrink(MDB_IDL *idp);
 	/** Make room for num additional elements in an IDL.
 	 * @param[in,out] idp	Address of the IDL.
 	 * @param[in] num	Number of elements to make room for.
-	 * @return	0 on success, ENOMEM on failure.
+	 * @return	0 on success, MDB_ERR_NO_MEMORY on failure.
 	 */
 int mdb_midl_need(MDB_IDL *idp, unsigned num);
 
 	/** Append an ID onto an IDL.
 	 * @param[in,out] idp	Address of the IDL to append to.
 	 * @param[in] id	The ID to append.
-	 * @return	0 on success, ENOMEM if the IDL is too large.
+	 * @return	0 on success, MDB_ERR_NO_MEMORY if the IDL is too large.
 	 */
 int mdb_midl_append( MDB_IDL *idp, MDB_ID id );
 
 	/** Append an IDL onto an IDL.
 	 * @param[in,out] idp	Address of the IDL to append to.
 	 * @param[in] app	The IDL to append.
-	 * @return	0 on success, ENOMEM if the IDL is too large.
+	 * @return	0 on success, MDB_ERR_NO_MEMORY if the IDL is too large.
 	 */
 int mdb_midl_append_list( MDB_IDL *idp, MDB_IDL app );
 
@@ -129,7 +152,7 @@ int mdb_midl_append_list( MDB_IDL *idp, MDB_IDL app );
 	 * @param[in,out] idp	Address of the IDL to append to.
 	 * @param[in] id	The lowest ID to append.
 	 * @param[in] n		Number of IDs to append.
-	 * @return	0 on success, ENOMEM if the IDL is too large.
+	 * @return	0 on success, MDB_ERR_NO_MEMORY if the IDL is too large.
 	 */
 int mdb_midl_append_range( MDB_IDL *idp, MDB_ID id, unsigned n );
 
