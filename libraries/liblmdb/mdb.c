@@ -1124,6 +1124,29 @@ typedef struct MDB_node {
 #define F_BIGDATA	 0x01			/**< data put on overflow page */
 #define F_SUBDATA	 0x02			/**< data is a sub-database */
 #define F_DUPDATA	 0x04			/**< data has duplicates */
+/** @{ */
+/** Value flags are stored by the application, see #MDB_VALUE_COMPRESSED.
+ *	They are passed to the node functions in the low 16 bits of the node
+ *	flags, separately from the put flags, which use the same bit positions.
+ *	Only leaf nodes of databases without #MDB_DUPSORT and #MDB_DUPFIXED
+ *	carry them.
+ */
+#define F_COMPRESSED	MDB_VALUE_COMPRESSED	/**< data is compressed */
+#define F_USERBIT0		MDB_VALUE_USERBIT0		/**< application bit 0 */
+#define F_USERBIT1		MDB_VALUE_USERBIT1		/**< application bit 1 */
+#define F_USERBIT2		MDB_VALUE_USERBIT2		/**< application bit 2 */
+#define F_USERBIT3		MDB_VALUE_USERBIT3		/**< application bit 3 */
+#define F_USERBIT4		MDB_VALUE_USERBIT4		/**< application bit 4 */
+#define F_USERBIT5		MDB_VALUE_USERBIT5		/**< application bit 5 */
+#define F_USERBIT6		MDB_VALUE_USERBIT6		/**< application bit 6 */
+#define F_USERBIT7		MDB_VALUE_USERBIT7		/**< application bit 7 */
+#define F_USERBIT8		MDB_VALUE_USERBIT8		/**< application bit 8 */
+#define F_USERBIT9		MDB_VALUE_USERBIT9		/**< application bit 9 */
+#define F_USERBIT10		MDB_VALUE_USERBIT10		/**< application bit 10 */
+#define F_USERBIT11		MDB_VALUE_USERBIT11		/**< application bit 11 */
+/** All value flag bits */
+#define F_VALUEFLAGS	MDB_VALUE_FLAGMASK
+/** @} */
 
 /** valid flags for #mdb_node_add() */
 #define	NODE_ADD_FLAGS	(F_DUPDATA|F_SUBDATA|MDB_RESERVE|MDB_APPEND)
@@ -1527,7 +1550,7 @@ struct MDB_env {
 	/** me_txkey is set */
 #define	MDB_ENV_TXKEY	0x10000000U
 	/** fdatasync is unreliable */
-#define	MDB_FSYNCONLY	0x08000000U
+#define	MDB_FSYNCONLY	0x40000000U
 	uint32_t 	me_flags;		/**< @ref mdb_env */
 	unsigned int	me_psize;	/**< DB page size, inited from me_os_psize */
 	unsigned int	me_os_psize;	/**< OS page size, from #GET_PAGESIZE */
@@ -6869,9 +6892,63 @@ mdb_node_read(MDB_cursor *mc, MDB_node *leaf, MDB_val *data)
 	return MDB_SUCCESS;
 }
 
+/** Return the value flags of the leaf node the cursor is positioned on.
+ * @param[in] mc A positioned cursor on a database that stores value flags.
+ * @param[out] vflags The #MDB_VALUE_FLAGMASK bits of the node.
+ * @return 0 on success, #MDB_INCOMPATIBLE if the database has duplicate
+ * data, #MDB_NOTFOUND if the cursor is not on an item.
+ */
+static int
+mdb_leaf_valueflags(MDB_cursor *mc, unsigned int *vflags)
+{
+	MDB_page	*mp;
+	MDB_node	*leaf;
+
+	if (mc->mc_db->md_flags & (MDB_DUPSORT|MDB_DUPFIXED))
+		return MDB_INCOMPATIBLE;
+
+	if (!(mc->mc_flags & C_INITIALIZED))
+		return MDB_ERR_INVALID_PARAMETER;
+
+	if (!mc->mc_snum)
+		return MDB_NOTFOUND;
+
+	mp = mc->mc_pg[mc->mc_top];
+	if (!IS_LEAF(mp) || IS_LEAF2(mp))
+		return MDB_CORRUPTED;
+
+	if (mc->mc_ki[mc->mc_top] >= NUMKEYS(mp))
+		return MDB_NOTFOUND;
+
+	leaf = NODEPTR(mp, mc->mc_ki[mc->mc_top]);
+	*vflags = leaf->mn_flags & F_VALUEFLAGS;
+	return MDB_SUCCESS;
+}
+
+int
+mdb_cursor_valueflags(MDB_cursor *mc, unsigned int *vflags)
+{
+	if (mc == NULL || vflags == NULL)
+		return MDB_ERR_INVALID_PARAMETER;
+
+	*vflags = 0;
+
+	if (mc->mc_txn->mt_flags & MDB_TXN_BLOCKED)
+		return MDB_BAD_TXN;
+
+	return mdb_leaf_valueflags(mc, vflags);
+}
+
 int
 mdb_get(MDB_txn *txn, MDB_dbi dbi,
     MDB_val *key, MDB_val *data)
+{
+	return mdb_get_ex(txn, dbi, key, data, NULL);
+}
+
+int
+mdb_get_ex(MDB_txn *txn, MDB_dbi dbi,
+    MDB_val *key, MDB_val *data, unsigned int *vflags)
 {
 	MDB_cursor	mc;
 	MDB_xcursor	mx;
@@ -6886,8 +6963,16 @@ mdb_get(MDB_txn *txn, MDB_dbi dbi,
 	if (txn->mt_flags & MDB_TXN_BLOCKED)
 		return MDB_BAD_TXN;
 
+	if (vflags)
+		*vflags = 0;
+
 	mdb_cursor_init(&mc, txn, dbi, &mx);
+	if (vflags && (mc.mc_db->md_flags & (MDB_DUPSORT|MDB_DUPFIXED)))
+		return MDB_INCOMPATIBLE;
+
 	rc = mdb_cursor_set(&mc, key, data, MDB_SET, &exact);
+	if (rc == MDB_SUCCESS && vflags)
+		rc = mdb_leaf_valueflags(&mc, vflags);
 	/* unref all the pages when MDB_VL32 - caller must copy the data
 	 * before doing anything else
 	 */
@@ -7646,8 +7731,8 @@ mdb_cursor_touch(MDB_cursor *mc)
 #define MDB_NOSPILL	0x8000
 
 static int
-_mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
-    unsigned int flags)
+_mdb_cursor_put_ex(MDB_cursor *mc, MDB_val *key, MDB_val *data,
+    unsigned int flags, unsigned int vflags)
 {
 	MDB_env		*env;
 	MDB_node	*leaf = NULL;
@@ -7679,6 +7764,14 @@ _mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
 
 	nospill = flags & MDB_NOSPILL;
 	flags &= ~MDB_NOSPILL;
+
+	if (vflags) {
+		if (vflags & ~F_VALUEFLAGS)
+			return MDB_ERR_INVALID_PARAMETER;
+		if ((mc->mc_flags & C_SUB) ||
+			(mc->mc_db->md_flags & (MDB_DUPSORT|MDB_DUPFIXED)))
+			return MDB_INCOMPATIBLE;
+	}
 
 	if (mc->mc_txn->mt_flags & (MDB_TXN_RDONLY|MDB_TXN_BLOCKED))
 		return (mc->mc_txn->mt_flags & MDB_TXN_RDONLY) ? MDB_ERR_ACCESS_DENIED : MDB_BAD_TXN;
@@ -8017,6 +8110,7 @@ current:
 					omp = np;
 				}
 				SETDSZ(leaf, data->mv_size);
+				leaf->mn_flags = (unsigned short)((leaf->mn_flags & ~F_VALUEFLAGS) | vflags);
 				if (F_ISSET(flags, MDB_RESERVE))
 					data->mv_data = METADATA(omp);
 				else
@@ -8027,6 +8121,8 @@ current:
 			if ((rc2 = mdb_ovpage_free(mc, omp)) != MDB_SUCCESS)
 				return rc2;
 		} else if (data->mv_size == olddata.mv_size) {
+			if (!(mc->mc_flags & C_SUB))
+				leaf->mn_flags = (unsigned short)((leaf->mn_flags & ~F_VALUEFLAGS) | vflags);
 			/* same size, just replace it. Note that we could
 			 * also reuse this node if the new data is smaller,
 			 * but instead we opt to shrink the node in that case.
@@ -8050,7 +8146,7 @@ new_ksize:
 	rdata = data;
 
 new_sub:
-	nflags = flags & NODE_ADD_FLAGS;
+	nflags = (flags & NODE_ADD_FLAGS) | vflags;
 	nsize = IS_LEAF2(mc->mc_pg[mc->mc_top]) ? key->mv_size : mdb_leaf_size(env, key, rdata);
 	if (SIZELEFT(mc->mc_pg[mc->mc_top]) < nsize) {
 		if (( flags & (F_DUPDATA|F_SUBDATA)) == F_DUPDATA )
@@ -8175,13 +8271,27 @@ bad_sub:
 	return rc;
 }
 
+static int
+_mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
+    unsigned int flags)
+{
+	return _mdb_cursor_put_ex(mc, key, data, flags, 0);
+}
+
 int
 mdb_cursor_put(MDB_cursor *mc, MDB_val *key, MDB_val *data,
     unsigned int flags)
 {
+	return mdb_cursor_put_ex(mc, key, data, flags, 0);
+}
+
+int
+mdb_cursor_put_ex(MDB_cursor *mc, MDB_val *key, MDB_val *data,
+    unsigned int flags, unsigned int vflags)
+{
 	DKBUF;
 	DDBUF;
-	int rc = _mdb_cursor_put(mc, key, data, flags);
+	int rc = _mdb_cursor_put_ex(mc, key, data, flags, vflags);
 	MDB_TRACE(("%p, %"Z"u[%s], %"Z"u%s, %u",
 		mc, key ? key->mv_size:0, DKEY(key), data ? data->mv_size:0,
 			data ? mdb_dval(mc->mc_txn, mc->mc_dbi, data, dbuf):"", flags));
@@ -10169,6 +10279,13 @@ int
 mdb_put(MDB_txn *txn, MDB_dbi dbi,
     MDB_val *key, MDB_val *data, unsigned int flags)
 {
+	return mdb_put_ex(txn, dbi, key, data, flags, 0);
+}
+
+int
+mdb_put_ex(MDB_txn *txn, MDB_dbi dbi,
+    MDB_val *key, MDB_val *data, unsigned int flags, unsigned int vflags)
+{
 	MDB_cursor mc;
 	MDB_xcursor mx;
 	int rc;
@@ -10189,7 +10306,7 @@ mdb_put(MDB_txn *txn, MDB_dbi dbi,
 	mdb_cursor_init(&mc, txn, dbi, &mx);
 	mc.mc_next = txn->mt_cursors[dbi];
 	txn->mt_cursors[dbi] = &mc;
-	rc = _mdb_cursor_put(&mc, key, data, flags);
+	rc = _mdb_cursor_put_ex(&mc, key, data, flags, vflags);
 	txn->mt_cursors[dbi] = mc.mc_next;
 	return rc;
 }

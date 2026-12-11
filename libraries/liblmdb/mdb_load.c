@@ -391,6 +391,7 @@ int main(int argc, char *argv[])
 		MDB_val key, data;
 		int batch = 0;
 		int appflag;
+		unsigned int vflags;
 
 		if (!dohdr) {
 			dohdr = 1;
@@ -432,6 +433,35 @@ int main(int argc, char *argv[])
 				goto txn_abort;
 			}
 
+			/* An optional "valueflags=<hex>" line follows the data line. */
+			vflags = 0;
+			if (!(mode & NOHDR)) {
+				int c = fgetc(stdin);
+
+				if (c == 'v') {
+					char fbuf[64], *end;
+					unsigned long v;
+
+					lineno++;
+					if (fgets(fbuf, sizeof(fbuf), stdin) == NULL ||
+						strncmp(fbuf, "alueflags=", STRLENOF("alueflags="))) {
+						fprintf(stderr, "%s: line %"Yu": unexpected format\n", prog, lineno);
+						rc = MDB_INVALID;
+						goto txn_abort;
+					}
+					v = strtoul(fbuf+STRLENOF("alueflags="), &end, 16);
+					if (end == fbuf+STRLENOF("alueflags=") || (*end != '\n' && *end != '\0') ||
+						(v & ~(unsigned long)MDB_VALUE_FLAGMASK)) {
+						fprintf(stderr, "%s: line %"Yu": invalid valueflags\n", prog, lineno);
+						rc = MDB_INVALID;
+						goto txn_abort;
+					}
+					vflags = (unsigned int)v;
+				} else if (c != EOF) {
+					ungetc(c, stdin);
+				}
+			}
+
 			if (append) {
 				appflag = MDB_APPEND;
 				if (flags & MDB_DUPSORT) {
@@ -445,7 +475,7 @@ int main(int argc, char *argv[])
 			} else {
 				appflag = 0;
 			}
-			rc = mdb_cursor_put(mc, &key, &data, putflags|appflag);
+			rc = mdb_cursor_put_ex(mc, &key, &data, putflags|appflag, vflags);
 			if (rc == MDB_KEYEXIST && putflags)
 				continue;
 			if (rc) {

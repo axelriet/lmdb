@@ -134,7 +134,7 @@ static int dumpit(MDB_txn *txn, MDB_dbi dbi, char *name)
 	rc = mdb_cursor_open(txn, dbi, &mc);
 	if (rc) return rc;
 
-	while ((rc = mdb_cursor_get(mc, &key, &data, MDB_NEXT) == MDB_SUCCESS)) {
+	while ((rc = mdb_cursor_get(mc, &key, &data, MDB_NEXT)) == MDB_SUCCESS) {
 		if (gotsig) {
 #ifdef _WIN32
 			rc = ERROR_CANCELLED;
@@ -149,6 +149,16 @@ static int dumpit(MDB_txn *txn, MDB_dbi dbi, char *name)
 		} else {
 			byte(&key);
 			byte(&data);
+		}
+		/* Value flags follow the data line, only when not zero. */
+		if (!(flags & (MDB_DUPSORT|MDB_DUPFIXED))) {
+			unsigned int vflags;
+
+			rc = mdb_cursor_valueflags(mc, &vflags);
+			if (rc)
+				break;
+			if (vflags)
+				printf("valueflags=%x\n", vflags);
 		}
 	}
 	printf("DATA=END\n");

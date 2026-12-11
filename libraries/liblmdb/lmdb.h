@@ -385,6 +385,49 @@ typedef void (MDB_rel_func)(MDB_val *item, void *oldptr, void *newptr, void *rel
 #define MDB_MULTIPLE	0x80000
 /*	@} */
 
+/**	@defgroup mdb_valueflags	Value Flags
+ *
+ *	Every key/data item stored in a database that has neither #MDB_DUPSORT
+ *	nor #MDB_DUPFIXED carries a set of 13 flag bits next to the data. The
+ *	bits are stored in the leaf node header, they take no additional space,
+ *	and they are preserved by page splits, page merges and compacting copies.
+ *	The flags are written with #mdb_put_ex() / #mdb_cursor_put_ex() and read
+ *	with #mdb_get_ex() / #mdb_cursor_valueflags(). A put without value flags
+ *	stores zero, so an overwrite replaces the flags of the old item.
+ *	@{
+ */
+/** The data is compressed. LMDB attaches no behavior to this bit, it only
+ * stores and returns it.
+ */
+#define MDB_VALUE_COMPRESSED	0x0008
+/** Application-defined bit 0 */
+#define MDB_VALUE_USERBIT0		0x0010
+/** Application-defined bit 1 */
+#define MDB_VALUE_USERBIT1		0x0020
+/** Application-defined bit 2 */
+#define MDB_VALUE_USERBIT2		0x0040
+/** Application-defined bit 3 */
+#define MDB_VALUE_USERBIT3		0x0080
+/** Application-defined bit 4 */
+#define MDB_VALUE_USERBIT4		0x0100
+/** Application-defined bit 5 */
+#define MDB_VALUE_USERBIT5		0x0200
+/** Application-defined bit 6 */
+#define MDB_VALUE_USERBIT6		0x0400
+/** Application-defined bit 7 */
+#define MDB_VALUE_USERBIT7		0x0800
+/** Application-defined bit 8 */
+#define MDB_VALUE_USERBIT8		0x1000
+/** Application-defined bit 9 */
+#define MDB_VALUE_USERBIT9		0x2000
+/** Application-defined bit 10 */
+#define MDB_VALUE_USERBIT10		0x4000
+/** Application-defined bit 11 */
+#define MDB_VALUE_USERBIT11		0x8000
+/** All value flag bits. */
+#define MDB_VALUE_FLAGMASK		0xfff8
+/*	@} */
+
 /**	@defgroup mdb_copy	Copy Flags
  *	@{
  */
@@ -1342,6 +1385,30 @@ int  mdb_set_relctx(MDB_txn *txn, MDB_dbi dbi, void *ctx);
 	 */
 int  mdb_get(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *data);
 
+	/** @brief Get items from a database, with their value flags.
+	 *
+	 * This function behaves like #mdb_get() and in addition returns the
+	 * value flags stored with the item (see @ref mdb_valueflags).
+	 * It may not be used on a database opened with #MDB_DUPSORT or
+	 * #MDB_DUPFIXED.
+	 * @param[in] txn A transaction handle returned by #mdb_txn_begin()
+	 * @param[in] dbi A database handle returned by #mdb_dbi_open()
+	 * @param[in] key The key to search for in the database
+	 * @param[out] data The data corresponding to the key
+	 * @param[out] vflags Address where the value flags are stored, a
+	 * combination of the MDB_VALUE_* bits. Set to 0 if the call fails.
+	 * @return A non-zero error value on failure and 0 on success. Some possible
+	 * errors are:
+	 * <ul>
+	 *	<li>#MDB_NOTFOUND - the key was not in the database.
+	 *	<li>#MDB_INCOMPATIBLE - the database was opened with #MDB_DUPSORT
+	 *		or #MDB_DUPFIXED.
+	 *	<li>EINVAL - an invalid parameter was specified.
+	 * </ul>
+	 */
+int  mdb_get_ex(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *data,
+				unsigned int *vflags);
+
 	/** @brief Store items into a database.
 	 *
 	 * This function stores key/data pairs in the database. The default behavior
@@ -1391,6 +1458,30 @@ int  mdb_get(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *data);
 	 */
 int  mdb_put(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *data,
 			    unsigned int flags);
+
+	/** @brief Store items into a database, with value flags.
+	 *
+	 * This function behaves like #mdb_put() and in addition stores the
+	 * value flags with the item (see @ref mdb_valueflags). Any previous
+	 * value flags of an overwritten item are replaced.
+	 * @param[in] txn A transaction handle returned by #mdb_txn_begin()
+	 * @param[in] dbi A database handle returned by #mdb_dbi_open()
+	 * @param[in] key The key to store in the database
+	 * @param[in,out] data The data to store
+	 * @param[in] flags Special options for this operation, as for #mdb_put().
+	 * @param[in] vflags A combination of the MDB_VALUE_* bits, or 0.
+	 * @return A non-zero error value on failure and 0 on success. Some possible
+	 * errors are:
+	 * <ul>
+	 *	<li>#MDB_INCOMPATIBLE - \b vflags is not 0 and the database was
+	 *		opened with #MDB_DUPSORT or #MDB_DUPFIXED.
+	 *	<li>EINVAL - \b vflags has bits outside #MDB_VALUE_FLAGMASK, or
+	 *		another parameter is invalid.
+	 *	<li>Any error returned by #mdb_put().
+	 * </ul>
+	 */
+int  mdb_put_ex(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *data,
+				unsigned int flags, unsigned int vflags);
 
 	/** @brief Delete items from a database.
 	 *
@@ -1561,6 +1652,43 @@ int  mdb_cursor_get(MDB_cursor *cursor, MDB_val *key, MDB_val *data,
 	 */
 int  mdb_cursor_put(MDB_cursor *cursor, MDB_val *key, MDB_val *data,
 				unsigned int flags);
+
+	/** @brief Store by cursor, with value flags.
+	 *
+	 * This function behaves like #mdb_cursor_put() and in addition stores
+	 * the value flags with the item (see @ref mdb_valueflags). Any previous
+	 * value flags of an overwritten item, including one overwritten with
+	 * #MDB_CURRENT, are replaced.
+	 * @param[in] cursor A cursor handle returned by #mdb_cursor_open()
+	 * @param[in] key The key operated on.
+	 * @param[in] data The data operated on.
+	 * @param[in] flags Options for this operation, as for #mdb_cursor_put().
+	 * @param[in] vflags A combination of the MDB_VALUE_* bits, or 0.
+	 * @return A non-zero error value on failure and 0 on success, as for
+	 * #mdb_put_ex().
+	 */
+int  mdb_cursor_put_ex(MDB_cursor *cursor, MDB_val *key, MDB_val *data,
+				unsigned int flags, unsigned int vflags);
+
+	/** @brief Return the value flags of the current item.
+	 *
+	 * The cursor must be positioned on an item, for example by
+	 * #mdb_cursor_get(). It may not be used on a database opened with
+	 * #MDB_DUPSORT or #MDB_DUPFIXED.
+	 * @param[in] cursor A cursor handle returned by #mdb_cursor_open()
+	 * @param[out] vflags Address where the value flags are stored, a
+	 * combination of the MDB_VALUE_* bits.
+	 * @return A non-zero error value on failure and 0 on success. Some possible
+	 * errors are:
+	 * <ul>
+	 *	<li>#MDB_NOTFOUND - the cursor is not positioned on an item.
+	 *	<li>#MDB_INCOMPATIBLE - the database was opened with #MDB_DUPSORT
+	 *		or #MDB_DUPFIXED.
+	 *	<li>EINVAL - the cursor is not initialized, or an invalid parameter
+	 *		was specified.
+	 * </ul>
+	 */
+int  mdb_cursor_valueflags(MDB_cursor *cursor, unsigned int *vflags);
 
 	/** @brief Delete current key/data pair
 	 *
