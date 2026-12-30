@@ -17,6 +17,7 @@
 #include <time.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <assert.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -31,7 +32,7 @@
 #define SCMP(s)	s, (sizeof(s)-1)
 char inbuf[8192];
 char *dbuf, *kbuf;
-size_t dbufsize;
+size_t dbufsize, kbufsize;
 int maxkey;
 
 #define SOFF(s)	(sizeof(s)+1)
@@ -95,14 +96,15 @@ static int unhex(unsigned char *c2)
 	return c;
 }
 
-int inhex(char *in, char *out)
+int inhex(char *in, char *out, size_t max_out)
 {
 	char *c2 = out;
-	while (isxdigit(*in)) {
-		*c2++ = unhex((unsigned char *)in);
+	while (max_out && isxdigit((unsigned char)in[0]) && isxdigit((unsigned char)in[1])) {
+		*c2++ = (char)unhex((unsigned char *)in);
 		in += 2;
+		max_out--;
 	}
-	return c2 - out;
+	return (int)(c2 - out);
 }
 
 static void addenv(void *tenv, MDB_env *renv)
@@ -176,6 +178,7 @@ static txnpair *findtxn(void *ttxn)
 		}
 	}
 	assert(0);	/* should have found it */
+	return NULL;
 }
 
 static void deltxn(txnpair *tp)
@@ -242,6 +245,7 @@ static crspair *findcrs(void *tcrs)
 		}
 	}
 	assert(0);	/* should have found it already */
+	return NULL;
 }
 
 static void delcrs(void *tcrs)
@@ -255,7 +259,7 @@ static void delcrs(void *tcrs)
 	lastcrs = NULL;
 }
 
-void child()
+static void child(void)
 {
 	int rc;
 	MDB_val key, data;
@@ -301,9 +305,10 @@ void child()
 			E(mdb_env_open(ep->renv, path, flags, mode));
 			if (!maxkey) {
 				maxkey = mdb_env_get_maxkeysize(ep->renv);
-				kbuf = malloc(maxkey+2);
-				dbuf = malloc(maxkey+2);
-				dbufsize = maxkey;
+				kbuf = (char *)malloc((size_t)maxkey+2);
+				dbuf = (char *)malloc((size_t)maxkey+2);
+				assert(kbuf != NULL && dbuf != NULL);
+				kbufsize = dbufsize = (size_t)maxkey;
 			}
 		} else if (!strncmp(ptr, SCMP("mdb_env_close"))) {
 			void *tenv;
@@ -379,31 +384,38 @@ void child()
 			crspair *cp;
 			unsigned int flags;
 			int len;
-			sscanf(ptr+SOFF("mdb_cursor_put"), "%p, ", &tcrs);
+			size_t off = !strncmp(ptr, SCMP("mdb_cursor_put_ex:")) ?
+				SOFF("mdb_cursor_put_ex") : SOFF("mdb_cursor_put");
+			sscanf(ptr+off, "%p, ", &tcrs);
 			cp = findcrs(tcrs);
-			ptr = strchr(ptr+SOFF("mdb_cursor_put"), ',');
+			ptr = strchr(ptr+off, ',');
 			sscanf(ptr+1, "%"MDB_SCNy(u)",", &key.mv_size);
+			if (key.mv_size > kbufsize) {
+				kbuf = (char *)realloc(kbuf, key.mv_size+2);
+				assert(kbuf != NULL);
+				kbufsize = key.mv_size;
+			}
+			key.mv_data = kbuf;
 			if (key.mv_size) {
 				ptr = strchr(ptr, '[');
-				inhex(ptr+1, kbuf);
-				key.mv_data = kbuf;
+				inhex(ptr+1, kbuf, key.mv_size);
 				ptr += key.mv_size * 2 + 2;
 			}
 			ptr = strchr(ptr+1, ',');
 			sscanf(ptr+1, "%"MDB_SCNy(u)"%n", &data.mv_size, &len);
 			if (data.mv_size > dbufsize) {
-				dbuf = realloc(dbuf, data.mv_size+2);
+				dbuf = (char *)realloc(dbuf, data.mv_size+2);
 				assert(dbuf != NULL);
 				dbufsize = data.mv_size;
 			}
 			ptr += len+1;
 			if (*ptr == '[') {
-				inhex(ptr+1, dbuf);
-				data.mv_data = dbuf;
+				inhex(ptr+1, dbuf, data.mv_size);
 				ptr += data.mv_size * 2 + 2;
 			} else {
 				sprintf(dbuf, "%09ld", (long)mdb_txn_id(lasttxn->rtxn));
 			}
+			data.mv_data = dbuf;
 			sscanf(ptr+1, "%u", &flags);
 			E(mdb_cursor_put(cp->rcrs, &key, &data, flags));
 		} else if (!strncmp(ptr, SCMP("mdb_cursor_del"))) {
@@ -418,21 +430,28 @@ void child()
 			txnpair *tp;
 			unsigned int tdbi, flags;
 			int len;
-			sscanf(ptr+SOFF("mdb_put"),"%p, %u, %"MDB_SCNy(u), &ttxn, &tdbi, &key.mv_size);
+			size_t off = !strncmp(ptr, SCMP("mdb_put_ex:")) ?
+				SOFF("mdb_put_ex") : SOFF("mdb_put");
+			sscanf(ptr+off,"%p, %u, %"MDB_SCNy(u), &ttxn, &tdbi, &key.mv_size);
 			tp = findtxn(ttxn);
-			ptr = strchr(ptr+SOFF("mdb_put"), '[');
-			inhex(ptr+1, kbuf);
+			if (key.mv_size > kbufsize) {
+				kbuf = (char *)realloc(kbuf, key.mv_size+2);
+				assert(kbuf != NULL);
+				kbufsize = key.mv_size;
+			}
+			ptr = strchr(ptr+off, '[');
+			inhex(ptr+1, kbuf, key.mv_size);
 			key.mv_data = kbuf;
 			ptr += key.mv_size * 2 + 2;
 			sscanf(ptr+1, "%"MDB_SCNy(u)"%n", &data.mv_size, &len);
 			if (data.mv_size > dbufsize) {
-				dbuf = realloc(dbuf, data.mv_size+2);
+				dbuf = (char *)realloc(dbuf, data.mv_size+2);
 				assert(dbuf != NULL);
 				dbufsize = data.mv_size;
 			}
 			ptr += len+1;
 			if (*ptr == '[') {
-				inhex(ptr+1, dbuf);
+				inhex(ptr+1, dbuf, data.mv_size);
 				ptr += data.mv_size * 2 + 2;
 			} else {
 				sprintf(dbuf, "%09ld", (long)mdb_txn_id(tp->rtxn));
@@ -447,19 +466,24 @@ void child()
 			int len;
 			sscanf(ptr+SOFF("mdb_del"),"%p, %u, %"MDB_SCNy(u), &ttxn, &tdbi, &key.mv_size);
 			tp = findtxn(ttxn);
+			if (key.mv_size > kbufsize) {
+				kbuf = (char *)realloc(kbuf, key.mv_size+2);
+				assert(kbuf != NULL);
+				kbufsize = key.mv_size;
+			}
 			ptr = strchr(ptr+SOFF("mdb_del"), '[');
-			inhex(ptr+1, kbuf);
+			inhex(ptr+1, kbuf, key.mv_size);
 			key.mv_data = kbuf;
 			ptr += key.mv_size * 2 + 2;
 			sscanf(ptr+1, "%"MDB_SCNy(u)"%n", &data.mv_size, &len);
 			if (data.mv_size > dbufsize) {
-				dbuf = realloc(dbuf, data.mv_size+2);
+				dbuf = (char *)realloc(dbuf, data.mv_size+2);
 				assert(dbuf != NULL);
 				dbufsize = data.mv_size;
 			}
 			ptr += len+1;
 			if (*ptr == '[') {
-				inhex(ptr+1, dbuf);
+				inhex(ptr+1, dbuf, data.mv_size);
 			} else {
 				sprintf(dbuf, "%09ld", (long)mdb_txn_id(tp->rtxn));
 			}
@@ -485,9 +509,15 @@ static pidpair *addpid(int tpid)
 		fflush(stdout);
 		dup2(fdout[0], 0);
 		dup2(fdin[1], 1);
+		close(fdout[0]);
+		close(fdout[1]);
+		close(fdin[0]);
+		close(fdin[1]);
 		child();
 		return 0;	/* NOTREACHED */
 	} else {
+		close(fdout[0]);
+		close(fdin[1]);
 		pids[npids].rpid = pid;
 		pids[npids].fdout = fdout[1];
 		pids[npids].fdin = fdin[0];
@@ -527,21 +557,24 @@ static void delpid(int tpid)
 
 static void reaper(int sig)
 {
-	int status, i;
-	pid_t pid = waitpid(-1, &status, 0);
-	if (pid > 0) {
-		fprintf(stderr, "# %s %d\n", WIFEXITED(status) ? "exited" : "killed", pid);
+	int status, i, saved_errno = errno;
+	pid_t pid;
+	(void)sig;
+	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
 		for (i=0; i<npids; i++)
 			if (pids[i].rpid == pid)
 				break;
-		assert(i < npids);
-		close(pids[i].fdout);
-		close(pids[i].fdin);
-		for (;i<npids-1; i++)
-			pids[i] = pids[i+1];
-		npids--;
-		killpid = 0;
+		if (i < npids) {
+			close(pids[i].fdout);
+			close(pids[i].fdin);
+			for (;i<npids-1; i++)
+				pids[i] = pids[i+1];
+			npids--;
+		}
+		if (pid == killpid)
+			killpid = 0;
 	}
+	errno = saved_errno;
 }
 
 int main(int argc,char * argv[])

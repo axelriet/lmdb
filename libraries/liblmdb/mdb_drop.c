@@ -24,6 +24,7 @@ static volatile sig_atomic_t gotsig;
 
 static void dumpsig( int sig )
 {
+	(void)sig;
 	gotsig=1;
 }
 
@@ -36,13 +37,13 @@ static void usage(char *prog)
 int main(int argc, char *argv[])
 {
 	int i, rc;
-	MDB_env *env;
-	MDB_txn *txn;
+	MDB_env *env = NULL;
+	MDB_txn *txn = NULL;
 	MDB_dbi dbi;
 	char *prog = argv[0];
 	char *envname;
 	char *subname = NULL;
-	int envflags = 0, delete = 0;
+	int envflags = 0, del = 0;
 
 	if (argc < 2) {
 		usage(prog);
@@ -61,7 +62,7 @@ int main(int argc, char *argv[])
 			exit(0);
 			break;
 		case 'd':
-			delete = 1;
+			del = 1;
 			break;
 		case 'n':
 			envflags |= MDB_NOSUBDIR;
@@ -113,17 +114,17 @@ int main(int argc, char *argv[])
 		goto txn_abort;
 	}
 
-	rc = mdb_drop(txn, dbi, delete);
+	rc = mdb_drop(txn, dbi, del);
 	if (rc) {
 		fprintf(stderr, "mdb_drop failed, error %d %s\n", rc, mdb_strerror(rc));
 		goto txn_abort;
 	}
 	rc = mdb_txn_commit(txn);
+	txn = NULL;
 	if (rc) {
 		fprintf(stderr, "mdb_txn_commit failed, error %d %s\n", rc, mdb_strerror(rc));
-		goto txn_abort;
+		goto env_close;
 	}
-	txn = NULL;
 
 txn_abort:
 	if (txn)

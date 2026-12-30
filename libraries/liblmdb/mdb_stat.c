@@ -15,6 +15,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <winerror.h>
+#define MDB_ENOMEM	ERROR_OUTOFMEMORY
+#else
+#include <errno.h>
+#define MDB_ENOMEM	ENOMEM
+#endif
 #include "lmdb.h"
 
 #define Z	MDB_FMT_Z
@@ -144,6 +151,8 @@ int main(int argc, char *argv[])
 			printf("  %d stale readers cleared.\n", dead);
 			rc = mdb_reader_list(env, (MDB_msg_func *)fputs, stdout);
 		}
+		if (rc >= 0)
+			rc = 0;
 		if (!(subname || alldbs || freinfo))
 			goto env_close;
 	}
@@ -169,14 +178,15 @@ int main(int argc, char *argv[])
 		rc = mdb_stat(txn, dbi, &mst);
 		if (rc) {
 			fprintf(stderr, "mdb_stat failed, error %d %s\n", rc, mdb_strerror(rc));
+			mdb_cursor_close(cursor);
 			goto txn_abort;
 		}
 		prstat(&mst);
 		while ((rc = mdb_cursor_get(cursor, &key, &data, MDB_NEXT)) == 0) {
-			iptr = data.mv_data;
+			iptr = (mdb_size_t *)data.mv_data;
 			pages += *iptr;
 			if (freinfo > 1) {
-				char *bad = "";
+				const char *bad = "";
 				mdb_size_t pg, prev;
 				ssize_t i, j, span = 0;
 				j = *iptr++;
@@ -232,7 +242,11 @@ int main(int argc, char *argv[])
 			MDB_dbi db2;
 			if (memchr(key.mv_data, '\0', key.mv_size))
 				continue;
-			str = malloc(key.mv_size+1);
+			str = (char *)malloc(key.mv_size+1);
+			if (!str) {
+				rc = MDB_ENOMEM;
+				break;
+			}
 			memcpy(str, key.mv_data, key.mv_size);
 			str[key.mv_size] = '\0';
 			rc = mdb_open(txn, str, 0, &db2);
@@ -243,6 +257,8 @@ int main(int argc, char *argv[])
 			rc = mdb_stat(txn, db2, &mst);
 			if (rc) {
 				fprintf(stderr, "mdb_stat failed, error %d %s\n", rc, mdb_strerror(rc));
+				mdb_close(env, db2);
+				mdb_cursor_close(cursor);
 				goto txn_abort;
 			}
 			prstat(&mst);

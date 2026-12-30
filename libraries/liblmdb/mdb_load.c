@@ -17,6 +17,12 @@
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <winerror.h>
+#define MDB_ENOMEM	ERROR_OUTOFMEMORY
+#else
+#define MDB_ENOMEM	ENOMEM
+#endif
 #include "lmdb.h"
 
 #define PRINT	1
@@ -45,7 +51,7 @@ static MDB_val k0buf;
 
 typedef struct flagbit {
 	int bit;
-	char *name;
+	const char *name;
 	int len;
 } flagbit;
 
@@ -64,20 +70,23 @@ flagbit dbflags[] = {
 static void readhdr(void)
 {
 	char *ptr;
+	int got_line = 0, got_end = 0;
 
 	flags = 0;
-	while (fgets(dbuf.mv_data, dbuf.mv_size, stdin) != NULL) {
+	while (fgets((char *)dbuf.mv_data, (int)dbuf.mv_size, stdin) != NULL) {
+		got_line = 1;
 		lineno++;
-		if (!strncmp(dbuf.mv_data, "VERSION=", STRLENOF("VERSION="))) {
+		if (!strncmp((char *)dbuf.mv_data, "VERSION=", STRLENOF("VERSION="))) {
 			version=atoi((char *)dbuf.mv_data+STRLENOF("VERSION="));
 			if (version > 3) {
 				fprintf(stderr, "%s: line %"Yu": unsupported VERSION %d\n",
 					prog, lineno, version);
 				exit(EXIT_FAILURE);
 			}
-		} else if (!strncmp(dbuf.mv_data, "HEADER=END", STRLENOF("HEADER=END"))) {
+		} else if (!strncmp((char *)dbuf.mv_data, "HEADER=END", STRLENOF("HEADER=END"))) {
+			got_end = 1;
 			break;
-		} else if (!strncmp(dbuf.mv_data, "format=", STRLENOF("format="))) {
+		} else if (!strncmp((char *)dbuf.mv_data, "format=", STRLENOF("format="))) {
 			if (!strncmp((char *)dbuf.mv_data+STRLENOF("FORMAT="), "print", STRLENOF("print")))
 				mode |= PRINT;
 			else if (strncmp((char *)dbuf.mv_data+STRLENOF("FORMAT="), "bytevalue", STRLENOF("bytevalue"))) {
@@ -85,20 +94,20 @@ static void readhdr(void)
 					prog, lineno, (char *)dbuf.mv_data+STRLENOF("FORMAT="));
 				exit(EXIT_FAILURE);
 			}
-		} else if (!strncmp(dbuf.mv_data, "database=", STRLENOF("database="))) {
-			ptr = memchr(dbuf.mv_data, '\n', dbuf.mv_size);
+		} else if (!strncmp((char *)dbuf.mv_data, "database=", STRLENOF("database="))) {
+			ptr = (char *)memchr(dbuf.mv_data, '\n', dbuf.mv_size);
 			if (ptr) *ptr = '\0';
 			if (subname) free(subname);
 			subname = strdup((char *)dbuf.mv_data+STRLENOF("database="));
-		} else if (!strncmp(dbuf.mv_data, "type=", STRLENOF("type="))) {
+		} else if (!strncmp((char *)dbuf.mv_data, "type=", STRLENOF("type="))) {
 			if (strncmp((char *)dbuf.mv_data+STRLENOF("type="), "btree", STRLENOF("btree")))  {
 				fprintf(stderr, "%s: line %"Yu": unsupported type %s\n",
 					prog, lineno, (char *)dbuf.mv_data+STRLENOF("type="));
 				exit(EXIT_FAILURE);
 			}
-		} else if (!strncmp(dbuf.mv_data, "mapaddr=", STRLENOF("mapaddr="))) {
+		} else if (!strncmp((char *)dbuf.mv_data, "mapaddr=", STRLENOF("mapaddr="))) {
 			int i;
-			ptr = memchr(dbuf.mv_data, '\n', dbuf.mv_size);
+			ptr = (char *)memchr(dbuf.mv_data, '\n', dbuf.mv_size);
 			if (ptr) *ptr = '\0';
 			i = sscanf((char *)dbuf.mv_data+STRLENOF("mapaddr="), "%p", &info.me_mapaddr);
 			if (i != 1) {
@@ -106,9 +115,9 @@ static void readhdr(void)
 					prog, lineno, (char *)dbuf.mv_data+STRLENOF("mapaddr="));
 				exit(EXIT_FAILURE);
 			}
-		} else if (!strncmp(dbuf.mv_data, "mapsize=", STRLENOF("mapsize="))) {
+		} else if (!strncmp((char *)dbuf.mv_data, "mapsize=", STRLENOF("mapsize="))) {
 			int i;
-			ptr = memchr(dbuf.mv_data, '\n', dbuf.mv_size);
+			ptr = (char *)memchr(dbuf.mv_data, '\n', dbuf.mv_size);
 			if (ptr) *ptr = '\0';
 			i = sscanf((char *)dbuf.mv_data+STRLENOF("mapsize="),
 				"%" MDB_SCNy(u), &info.me_mapsize);
@@ -117,9 +126,9 @@ static void readhdr(void)
 					prog, lineno, (char *)dbuf.mv_data+STRLENOF("mapsize="));
 				exit(EXIT_FAILURE);
 			}
-		} else if (!strncmp(dbuf.mv_data, "maxreaders=", STRLENOF("maxreaders="))) {
+		} else if (!strncmp((char *)dbuf.mv_data, "maxreaders=", STRLENOF("maxreaders="))) {
 			int i;
-			ptr = memchr(dbuf.mv_data, '\n', dbuf.mv_size);
+			ptr = (char *)memchr(dbuf.mv_data, '\n', dbuf.mv_size);
 			if (ptr) *ptr = '\0';
 			i = sscanf((char *)dbuf.mv_data+STRLENOF("maxreaders="), "%u", &info.me_maxreaders);
 			if (i != 1) {
@@ -130,14 +139,14 @@ static void readhdr(void)
 		} else {
 			int i;
 			for (i=0; dbflags[i].bit; i++) {
-				if (!strncmp(dbuf.mv_data, dbflags[i].name, dbflags[i].len) &&
+				if (!strncmp((char *)dbuf.mv_data, dbflags[i].name, dbflags[i].len) &&
 					((char *)dbuf.mv_data)[dbflags[i].len] == '=') {
 					flags |= dbflags[i].bit;
 					break;
 				}
 			}
 			if (!dbflags[i].bit) {
-				ptr = memchr(dbuf.mv_data, '=', dbuf.mv_size);
+				ptr = (char *)memchr(dbuf.mv_data, '=', dbuf.mv_size);
 				if (!ptr) {
 					fprintf(stderr, "%s: line %"Yu": unexpected format\n",
 						prog, lineno);
@@ -148,6 +157,14 @@ static void readhdr(void)
 						prog, lineno, (char *)dbuf.mv_data);
 				}
 			}
+		}
+	}
+	if (!got_end) {
+		if (!got_line) {
+			Eof = 1;
+		} else {
+			fprintf(stderr, "%s: line %"Yu": unexpected end of input\n", prog, lineno);
+			exit(EXIT_FAILURE);
 		}
 	}
 }
@@ -186,24 +203,24 @@ static int readline(MDB_val *out, MDB_val *buf)
 		}
 		if (c != ' ') {
 			lineno++;
-			if (fgets(buf->mv_data, buf->mv_size, stdin) == NULL) {
+			if (fgets((char *)buf->mv_data, (int)buf->mv_size, stdin) == NULL) {
 badend:
 				Eof = 1;
 				badend();
 				return EOF;
 			}
-			if (c == 'D' && !strncmp(buf->mv_data, "ATA=END", STRLENOF("ATA=END")))
+			if (c == 'D' && !strncmp((char *)buf->mv_data, "ATA=END", STRLENOF("ATA=END")))
 				return EOF;
 			goto badend;
 		}
 	}
-	if (fgets(buf->mv_data, buf->mv_size, stdin) == NULL) {
+	if (fgets((char *)buf->mv_data, (int)buf->mv_size, stdin) == NULL) {
 		Eof = 1;
 		return EOF;
 	}
 	lineno++;
 
-	c1 = buf->mv_data;
+	c1 = (unsigned char *)buf->mv_data;
 	len = strlen((char *)c1);
 	if (!len) {
 		/* This can only happen with an intentionally invalid input
@@ -215,16 +232,21 @@ badend:
 
 	/* Is buffer too short? */
 	while (c1[len-1] != '\n') {
-		buf->mv_data = realloc(buf->mv_data, buf->mv_size*2);
-		if (!buf->mv_data) {
+		void *nbuf;
+		if (buf->mv_size > (size_t)INT_MAX - 1 || buf->mv_size > ((size_t)-1) / 2)
+			nbuf = NULL;
+		else
+			nbuf = realloc(buf->mv_data, buf->mv_size*2);
+		if (!nbuf) {
 			Eof = 1;
 			fprintf(stderr, "%s: line %"Yu": out of memory, line too long\n",
 				prog, lineno);
 			return EOF;
 		}
-		c1 = buf->mv_data;
+		buf->mv_data = nbuf;
+		c1 = (unsigned char *)buf->mv_data;
 		c1 += l2;
-		if (fgets((char *)c1, buf->mv_size+1, stdin) == NULL) {
+		if (fgets((char *)c1, (int)buf->mv_size+1, stdin) == NULL) {
 			Eof = 1;
 			badend();
 			return EOF;
@@ -233,7 +255,7 @@ badend:
 		len = strlen((char *)c1);
 		l2 += len;
 	}
-	c1 = c2 = buf->mv_data;
+	c1 = c2 = (unsigned char *)buf->mv_data;
 	len = l2;
 	c1[--len] = '\0';
 	end = c1 + len;
@@ -274,7 +296,7 @@ badend:
 			c2 += 2;
 		}
 	}
-	c2 = out->mv_data = buf->mv_data;
+	c2 = (unsigned char *)(out->mv_data = buf->mv_data);
 	out->mv_size = c1 - c2;
 
 	return 0;
@@ -288,6 +310,8 @@ static void usage(void)
 
 static int greater(const MDB_val *a, const MDB_val *b)
 {
+	(void)a;
+	(void)b;
 	return 1;
 }
 
@@ -359,6 +383,10 @@ int main(int argc, char *argv[])
 
 	dbuf.mv_size = 4096;
 	dbuf.mv_data = malloc(dbuf.mv_size);
+	if (!dbuf.mv_data) {
+		fprintf(stderr, "%s: out of memory\n", prog);
+		return EXIT_FAILURE;
+	}
 
 	if (!(mode & NOHDR))
 		readhdr();
@@ -387,10 +415,15 @@ int main(int argc, char *argv[])
 		goto env_close;
 	}
 
-	kbuf.mv_size = mdb_env_get_maxkeysize(env) * 2 + 2;
-	kbuf.mv_data = malloc(kbuf.mv_size * 2);
+	kbuf.mv_size = (size_t)mdb_env_get_maxkeysize(env) * 2 + 2;
+	kbuf.mv_data = malloc(kbuf.mv_size);
 	k0buf.mv_size = kbuf.mv_size;
-	k0buf.mv_data = (char *)kbuf.mv_data + kbuf.mv_size;
+	k0buf.mv_data = malloc(k0buf.mv_size);
+	if (!kbuf.mv_data || !k0buf.mv_data) {
+		fprintf(stderr, "%s: out of memory\n", prog);
+		rc = MDB_ENOMEM;
+		goto env_close;
+	}
 	prevk.mv_data = k0buf.mv_data;
 
 	while(!Eof) {
@@ -401,8 +434,11 @@ int main(int argc, char *argv[])
 
 		if (!dohdr) {
 			dohdr = 1;
-		} else if (!(mode & NOHDR))
+		} else if (!(mode & NOHDR)) {
 			readhdr();
+			if (Eof)
+				break;
+		}
 		
 		rc = mdb_txn_begin(env, NULL, 0, &txn);
 		if (rc) {
@@ -455,8 +491,13 @@ int main(int argc, char *argv[])
 						rc = MDB_INVALID;
 						goto txn_abort;
 					}
+					errno = 0;
 					v = strtoul(fbuf+STRLENOF("alueflags="), &end, 16);
-					if (end == fbuf+STRLENOF("alueflags=") || (*end != '\n' && *end != '\0') ||
+					if (*end == '\r')
+						end++;
+					if (!isxdigit((unsigned char)fbuf[STRLENOF("alueflags=")]) ||
+						errno == ERANGE || end == fbuf+STRLENOF("alueflags=") ||
+						(*end != '\n' && *end != '\0') ||
 						(v & ~(unsigned long)MDB_VALUE_FLAGMASK)) {
 						fprintf(stderr, "%s: line %"Yu": invalid valueflags\n", prog, lineno);
 						rc = MDB_INVALID;
@@ -474,6 +515,16 @@ int main(int argc, char *argv[])
 					if (prevk.mv_size == key.mv_size && !memcmp(prevk.mv_data, key.mv_data, key.mv_size))
 						appflag = MDB_CURRENT|MDB_APPENDDUP;
 					else {
+						if (key.mv_size > k0buf.mv_size) {
+							void *nk0 = realloc(k0buf.mv_data, key.mv_size);
+							if (!nk0) {
+								rc = MDB_ENOMEM;
+								goto txn_abort;
+							}
+							k0buf.mv_data = nk0;
+							k0buf.mv_size = key.mv_size;
+							prevk.mv_data = nk0;
+						}
 						memcpy(prevk.mv_data, key.mv_data, key.mv_size);
 						prevk.mv_size = key.mv_size;
 					}
@@ -491,6 +542,7 @@ int main(int argc, char *argv[])
 			batch++;
 			if (batch == 100) {
 				rc = mdb_txn_commit(txn);
+				txn = NULL;
 				if (rc) {
 					fprintf(stderr, "%s: line %"Yu": txn_commit: %s\n",
 						prog, lineno, mdb_strerror(rc));
@@ -506,11 +558,22 @@ int main(int argc, char *argv[])
 					fprintf(stderr, "mdb_cursor_open failed, error %d %s\n", rc, mdb_strerror(rc));
 					goto txn_abort;
 				}
-				if (append) {
+				if (append && (flags & MDB_DUPSORT)) {
 					MDB_val k, d;
-					mdb_cursor_get(mc, &k, &d, MDB_LAST);
-					memcpy(prevk.mv_data, k.mv_data, k.mv_size);
-					prevk.mv_size = k.mv_size;
+					if (mdb_cursor_get(mc, &k, &d, MDB_LAST) == MDB_SUCCESS) {
+						if (k.mv_size > k0buf.mv_size) {
+							void *nk0 = realloc(k0buf.mv_data, k.mv_size);
+							if (!nk0) {
+								rc = MDB_ENOMEM;
+								goto txn_abort;
+							}
+							k0buf.mv_data = nk0;
+							k0buf.mv_size = k.mv_size;
+							prevk.mv_data = nk0;
+						}
+						memcpy(prevk.mv_data, k.mv_data, k.mv_size);
+						prevk.mv_size = k.mv_size;
+					}
 				}
 				batch = 0;
 			}

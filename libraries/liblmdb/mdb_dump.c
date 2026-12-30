@@ -20,6 +20,9 @@
 #include <signal.h>
 #ifdef _WIN32
 #include <winerror.h>
+#define MDB_ENOMEM	ERROR_OUTOFMEMORY
+#else
+#define MDB_ENOMEM	ENOMEM
 #endif
 #include "lmdb.h"
 
@@ -30,7 +33,7 @@ static int mode;
 
 typedef struct flagbit {
 	int bit;
-	char *name;
+	const char *name;
 } flagbit;
 
 flagbit dbflags[] = {
@@ -47,6 +50,7 @@ static volatile sig_atomic_t gotsig;
 
 static void dumpsig( int sig )
 {
+	(void)sig;
 	gotsig=1;
 }
 
@@ -63,7 +67,7 @@ static void text(MDB_val *v)
 	unsigned char *c, *end;
 
 	putchar(' ');
-	c = v->mv_data;
+	c = (unsigned char *)v->mv_data;
 	end = c + v->mv_size;
 	while (c < end) {
 		if (isprint(*c)) {
@@ -84,7 +88,7 @@ static void byte(MDB_val *v)
 	unsigned char *c, *end;
 
 	putchar(' ');
-	c = v->mv_data;
+	c = (unsigned char *)v->mv_data;
 	end = c + v->mv_size;
 	while (c < end) {
 		hex(*c++);
@@ -161,6 +165,7 @@ static int dumpit(MDB_txn *txn, MDB_dbi dbi, char *name)
 				printf("valueflags=%x\n", vflags);
 		}
 	}
+	mdb_cursor_close(mc);
 	printf("DATA=END\n");
 	if (rc == MDB_NOTFOUND)
 		rc = MDB_SUCCESS;
@@ -294,24 +299,30 @@ int main(int argc, char *argv[])
 			MDB_dbi db2;
 			if (memchr(key.mv_data, '\0', key.mv_size))
 				continue;
-			count++;
-			str = malloc(key.mv_size+1);
+			str = (char *)malloc(key.mv_size+1);
+			if (!str) {
+				rc = MDB_ENOMEM;
+				break;
+			}
 			memcpy(str, key.mv_data, key.mv_size);
 			str[key.mv_size] = '\0';
 			rc = mdb_open(txn, str, 0, &db2);
 			if (rc == MDB_SUCCESS) {
+				count++;
 				if (list) {
 					printf("%s\n", str);
 					list++;
 				} else {
 					rc = dumpit(txn, db2, str);
-					if (rc)
-						break;
 				}
 				mdb_close(env, db2);
+				free(str);
+				if (rc)
+					break;
+			} else {
+				free(str);
+				rc = MDB_SUCCESS;
 			}
-			free(str);
-			if (rc) continue;
 		}
 		mdb_cursor_close(cursor);
 		if (!count) {

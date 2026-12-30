@@ -38,12 +38,16 @@ int main(int argc,char * argv[])
 	char sval[32];
 	char kval[sizeof(int)];
 
-	srand(time(NULL));
+	(void)argc;
+	(void)argv;
+	srand((unsigned int)time(NULL));
 
 	memset(sval, 0, sizeof(sval));
 
 	count = (rand()%384) + 64;
-	values = (int *)malloc(count*sizeof(int));
+	values = (int *)malloc((size_t)count*sizeof(int));
+	rc = 0;
+	CHECK(values != NULL, "malloc");
 
 	for(i = 0;i<count;i++) {
 		values[i] = rand()%1024;
@@ -66,8 +70,8 @@ int main(int argc,char * argv[])
 	printf("Adding %d values\n", count);
 	for (i=0;i<count;i++) {
 		if (!(i & 0x0f))
-			sprintf(kval, "%03x", values[i]);
-		sprintf(sval, "%03x %d foo bar", values[i], values[i]);
+			snprintf(kval, sizeof(kval), "%03x", values[i]);
+		snprintf(sval, sizeof(sval), "%03x %d foo bar", values[i], values[i]);
 		if (RES(MDB_KEYEXIST, mdb_cursor_put(cursor, &key, &data, MDB_NODUPDATA)))
 			j++;
 	}
@@ -93,8 +97,8 @@ int main(int argc,char * argv[])
 		j++;
 		txn=NULL;
 		E(mdb_txn_begin(env, NULL, 0, &txn));
-		sprintf(kval, "%03x", values[i & ~0x0f]);
-		sprintf(sval, "%03x %d foo bar", values[i], values[i]);
+		snprintf(kval, sizeof(kval), "%03x", values[i & ~0x0f]);
+		snprintf(sval, sizeof(sval), "%03x %d foo bar", values[i], values[i]);
 		key.mv_size = sizeof(int);
 		key.mv_data = kval;
 		data.mv_size = sizeof(sval);

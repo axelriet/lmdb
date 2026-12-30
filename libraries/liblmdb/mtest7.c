@@ -31,7 +31,7 @@ FlagsFor(int i)
 static void
 MakeKey(int i, char *buf, MDB_val *key)
 {
-	sprintf(buf, "key-%06d", i);
+	snprintf(buf, 32, "key-%06d", i);
 	key->mv_data = buf;
 	key->mv_size = strlen(buf);
 }
@@ -113,7 +113,7 @@ Test(const char *dir)
 	E(mdb_dbi_open(txn, "dups", MDB_CREATE | MDB_DUPSORT, &dupdbi));
 	for (i = 0; i < NKEYS; i++) {
 		MakeKey(i, kbuf, &key);
-		sprintf(val, "value %d", i);
+		snprintf(val, sizeof(val), "value %d", i);
 		data.mv_data = val;
 		data.mv_size = strlen(val);
 		E(mdb_put_ex(txn, dbi, &key, &data, 0, FlagsFor(i)));
@@ -137,7 +137,7 @@ Test(const char *dir)
 	E(mdb_txn_begin(env, NULL, 0, &txn));
 	for (i = 1; i < NKEYS; i += 2) {
 		MakeKey(i, kbuf, &key);
-		sprintf(val, "value %d", i);	/* same size as before */
+		snprintf(val, sizeof(val), "value %d", i);	/* same size as before */
 		data.mv_data = val;
 		data.mv_size = strlen(val);
 		E(mdb_put_ex(txn, dbi, &key, &data, 0, FlagsFor(i + 1)));
@@ -155,7 +155,7 @@ Test(const char *dir)
 			/* The key returned by the cursor points into the page that
 			 * the put is about to rewrite, so use a private copy. */
 			MakeKey(i, kbuf, &nk);
-			sprintf(val, "a longer replacement value %d", i);
+			snprintf(val, sizeof(val), "a longer replacement value %d", i);
 			nd.mv_data = val;
 			nd.mv_size = strlen(val);
 			E(mdb_cursor_put_ex(cur, &nk, &nd, MDB_CURRENT, FlagsFor(i)));
@@ -232,7 +232,7 @@ Test(const char *dir)
 	E(mdb_txn_begin(env, NULL, 0, &txn));
 	E(mdb_txn_begin(env, txn, 0, &child));
 	MakeKey(10, kbuf, &key);
-	sprintf(val, "value %d", 10);
+	snprintf(val, sizeof(val), "value %d", 10);
 	data.mv_data = val;
 	data.mv_size = strlen(val);
 	E(mdb_put_ex(child, dbi, &key, &data, 0, MDB_VALUE_USERBIT7));
@@ -251,7 +251,7 @@ Test(const char *dir)
 	/* Restore item 10 and verify the whole database again. */
 	E(mdb_txn_begin(env, NULL, 0, &txn));
 	MakeKey(10, kbuf, &key);
-	sprintf(val, "value %d", 10);
+	snprintf(val, sizeof(val), "value %d", 10);
 	data.mv_data = val;
 	data.mv_size = strlen(val);
 	E(mdb_put_ex(txn, dbi, &key, &data, 0, FlagsFor(10)));
@@ -313,7 +313,7 @@ Test(const char *dir)
 		MDB_txn *rtxn;
 		unsigned int v;
 
-		sprintf(path, "%s\\copy", dir);
+		snprintf(path, sizeof(path), "%s\\copy", dir);
 		/* The caller creates the "copy" directory. */
 		E(mdb_env_copy2(env, path, MDB_CP_COMPACT));
 		E(mdb_env_create(&env2));

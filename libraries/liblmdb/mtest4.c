@@ -38,10 +38,14 @@ int main(int argc,char * argv[])
 	char sval[8];
 	char kval[sizeof(int)];
 
+	(void)argc;
+	(void)argv;
 	memset(sval, 0, sizeof(sval));
 
 	count = 510;
-	values = (int *)malloc(count*sizeof(int));
+	values = (int *)malloc((size_t)count*sizeof(int));
+	rc = 0;
+	CHECK(values != NULL, "malloc");
 
 	for(i = 0;i<count;i++) {
 		values[i] = i*5;
@@ -61,9 +65,9 @@ int main(int argc,char * argv[])
 	data.mv_data = sval;
 
 	printf("Adding %d values\n", count);
-	strcpy(kval, "001");
+	memcpy(kval, "001", 4);
 	for (i=0;i<count;i++) {
-		sprintf(sval, "%07x", values[i]);
+		snprintf(sval, sizeof(sval), "%07x", values[i]);
 		if (RES(MDB_KEYEXIST, mdb_put(txn, dbi, &key, &data, MDB_NODUPDATA)))
 			j++;
 	}
@@ -95,17 +99,17 @@ int main(int argc,char * argv[])
 	data.mv_size = sizeof(sval);
 	data.mv_data = sval;
 
-	sprintf(sval, "%07x", values[3]+1);
+	snprintf(sval, sizeof(sval), "%07x", values[3]+1);
 	E(mdb_txn_begin(env, NULL, 0, &txn));
 	(void)RES(MDB_KEYEXIST, mdb_put(txn, dbi, &key, &data, MDB_NODUPDATA));
 	mdb_txn_abort(txn);
 
-	sprintf(sval, "%07x", values[255]+1);
+	snprintf(sval, sizeof(sval), "%07x", values[255]+1);
 	E(mdb_txn_begin(env, NULL, 0, &txn));
 	(void)RES(MDB_KEYEXIST, mdb_put(txn, dbi, &key, &data, MDB_NODUPDATA));
 	mdb_txn_abort(txn);
 
-	sprintf(sval, "%07x", values[500]+1);
+	snprintf(sval, sizeof(sval), "%07x", values[500]+1);
 	E(mdb_txn_begin(env, NULL, 0, &txn));
 	(void)RES(MDB_KEYEXIST, mdb_put(txn, dbi, &key, &data, MDB_NODUPDATA));
 	E(mdb_txn_commit(txn));
@@ -127,7 +131,7 @@ int main(int argc,char * argv[])
 		j++;
 		txn=NULL;
 		E(mdb_txn_begin(env, NULL, 0, &txn));
-		sprintf(sval, "%07x", values[i]);
+		snprintf(sval, sizeof(sval), "%07x", values[i]);
 		key.mv_size = sizeof(int);
 		key.mv_data = kval;
 		data.mv_size = sizeof(sval);

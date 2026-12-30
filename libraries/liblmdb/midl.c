@@ -17,6 +17,7 @@
  */
 
 #include <limits.h>
+#include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/types.h>
@@ -40,7 +41,7 @@ unsigned mdb_midl_search( MDB_IDL ids, MDB_ID id )
 	unsigned base = 0;
 	unsigned cursor = 1;
 	int val = 0;
-	unsigned n = ids[0];
+	unsigned n = (unsigned)ids[0];
 
 	while( 0 < n ) {
 		unsigned pivot = n >> 1;
@@ -100,9 +101,19 @@ int mdb_midl_insert( MDB_IDL ids, MDB_ID id )
 }
 #endif
 
-MDB_IDL mdb_midl_alloc(int num)
+MDB_IDL mdb_midl_alloc(MDB_ID num)
 {
-	MDB_IDL ids = (MDB_IDL)malloc((num+2) * sizeof(MDB_ID));
+	MDB_IDL ids;
+	size_t nids, bytes;
+	if (num > (MDB_ID)((~(size_t)0 / sizeof(MDB_ID)) - 2))
+		return NULL;
+	nids = (size_t)num + 2;
+	if (nids < (size_t)num || nids > ~(size_t)0 / sizeof(MDB_ID))
+		return NULL;
+	bytes = nids * sizeof(MDB_ID);
+	if (bytes / sizeof(MDB_ID) != nids)
+		return NULL;
+	ids = (MDB_IDL)malloc(bytes);
 	if (ids) {
 		*ids++ = num;
 		*ids = 0;
@@ -127,27 +138,52 @@ void mdb_midl_shrink( MDB_IDL *idp )
 	}
 }
 
-static int mdb_midl_grow( MDB_IDL *idp, int num )
+static int mdb_midl_grow( MDB_IDL *idp, MDB_ID num )
 {
 	MDB_IDL idn = *idp-1;
+	MDB_ID osize = *idn;
+	MDB_ID max_ids = (MDB_ID)((~(size_t)0 / sizeof(MDB_ID)) - 2);
+	size_t sum, nids, bytes;
+	if (num > max_ids || osize > max_ids - num)
+		return MDB_ERR_NO_MEMORY;
+	sum = (size_t)osize + (size_t)num;
+	if (sum < (size_t)osize)
+		return MDB_ERR_NO_MEMORY;
+	nids = sum + 2;
+	if (nids < sum || nids > ~(size_t)0 / sizeof(MDB_ID))
+		return MDB_ERR_NO_MEMORY;
+	bytes = nids * sizeof(MDB_ID);
+	if (bytes / sizeof(MDB_ID) != nids)
+		return MDB_ERR_NO_MEMORY;
 	/* grow it */
-	idn = (MDB_IDL)realloc(idn, (*idn + num + 2) * sizeof(MDB_ID));
+	idn = (MDB_IDL)realloc(idn, bytes);
 	if (!idn)
 		return MDB_ERR_NO_MEMORY;
-	*idn++ += num;
+	*idn++ = osize + num;
 	*idp = idn;
 	return 0;
 }
 
-int mdb_midl_need( MDB_IDL *idp, unsigned num )
+int mdb_midl_need( MDB_IDL *idp, MDB_ID num )
 {
 	MDB_IDL ids = *idp;
-	num += ids[0];
-	if (num > ids[-1]) {
-		num = (num + num/4 + (256 + 2)) & -256;
-		if (!(ids = (MDB_IDL)realloc(ids-1, num * sizeof(MDB_ID))))
+	MDB_ID need;
+	MDB_ID max_raw = (MDB_ID)((size_t)-1 / sizeof(MDB_ID));
+	if (num > max_raw || ids[0] > max_raw - num)
+		return MDB_ERR_NO_MEMORY;
+	need = ids[0] + num;
+	if (need > ids[-1]) {
+		MDB_ID extra = need/4 + (256 + 2);
+		size_t nids;
+		if (need > max_raw - extra)
 			return MDB_ERR_NO_MEMORY;
-		*ids++ = num - 2;
+		need = (need + extra) & ~(MDB_ID)255;
+		nids = (size_t)need;
+		if (nids < 2 || nids > (size_t)-1 / sizeof(MDB_ID))
+			return MDB_ERR_NO_MEMORY;
+		if (!(ids = (MDB_IDL)realloc(ids-1, nids * sizeof(MDB_ID))))
+			return MDB_ERR_NO_MEMORY;
+		*ids++ = need - 2;
 		*idp = ids;
 	}
 	return 0;
@@ -171,12 +207,14 @@ int mdb_midl_append_list( MDB_IDL *idp, MDB_IDL app )
 {
 	MDB_IDL ids = *idp;
 	/* Too big? */
+	if (app[0] > MDB_SIZE_MAX - ids[0])
+		return MDB_ERR_NO_MEMORY;
 	if (ids[0] + app[0] >= ids[-1]) {
 		if (mdb_midl_grow(idp, app[0]))
 			return MDB_ERR_NO_MEMORY;
 		ids = *idp;
 	}
-	memcpy(&ids[ids[0]+1], &app[1], app[0] * sizeof(MDB_ID));
+	memcpy(&ids[ids[0]+1], &app[1], (size_t)app[0] * sizeof(MDB_ID));
 	ids[0] += app[0];
 	return 0;
 }
@@ -185,8 +223,10 @@ int mdb_midl_append_range( MDB_IDL *idp, MDB_ID id, unsigned n )
 {
 	MDB_ID *ids = *idp, len = ids[0];
 	/* Too big? */
+	if ((MDB_ID)n > MDB_SIZE_MAX - len)
+		return MDB_ERR_NO_MEMORY;
 	if (len + n > ids[-1]) {
-		if (mdb_midl_grow(idp, n | MDB_IDL_UM_MAX))
+		if (mdb_midl_grow(idp, (MDB_ID)n | MDB_IDL_UM_MAX))
 			return MDB_ERR_NO_MEMORY;
 		ids = *idp;
 	}
@@ -219,12 +259,15 @@ void mdb_midl_xmerge( MDB_IDL idl, MDB_IDL merge )
 void
 mdb_midl_sort( MDB_IDL ids )
 {
-	/* Max possible depth of int-indexed tree * 2 items/level */
-	int istack[sizeof(int)*CHAR_BIT * 2];
-	int i,j,k,l,ir,jstack;
+	/* Max possible depth of MDB_ID-indexed tree * 2 items/level */
+	ptrdiff_t istack[sizeof(MDB_ID)*CHAR_BIT * 2];
+	ptrdiff_t i,j,k,l,ir;
+	int jstack;
 	MDB_ID a, itmp;
 
-	ir = (int)ids[0];
+	if (ids[0] <= 1)
+		return;
+	ir = (ptrdiff_t)ids[0];
 	l = 1;
 	jstack = 0;
 	for(;;) {
@@ -241,7 +284,7 @@ mdb_midl_sort( MDB_IDL ids )
 			ir = istack[jstack--];
 			l = istack[jstack--];
 		} else {
-			k = (l + ir) >> 1;	/* Choose median of left, center, right */
+			k = l + ((ir - l) >> 1);	/* Choose median of left, center, right */
 			MIDL_SWAP(ids[k], ids[l+1]);
 			if (ids[l] < ids[ir]) {
 				MIDL_SWAP(ids[l], ids[ir]);

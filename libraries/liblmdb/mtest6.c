@@ -24,23 +24,31 @@
 #define CHECK(test, msg) ((test) ? (void)0 : ((void)fprintf(stderr, \
 	"%s:%d: %s: %s\n", __FILE__, __LINE__, msg, mdb_strerror(rc)), abort()))
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+char *mdb_dkey(MDB_val *key, char *buf);
+#ifdef __cplusplus
+}
+#endif
+
 char dkbuf[1024];
 
 int main(int argc,char * argv[])
 {
-	int i = 0, j = 0, rc;
+	int i = 0, rc;
 	MDB_env *env;
 	MDB_dbi dbi;
 	MDB_val key, data, sdata;
 	MDB_txn *txn;
 	MDB_stat mst;
 	MDB_cursor *cursor;
-	int count;
-	int *values;
-	long kval;
+	mdb_size_t kval;
 	char *sval;
 
-	srand(time(NULL));
+	(void)argc;
+	(void)argv;
+	srand((unsigned int)time(NULL));
 
 	E(mdb_env_create(&env));
 	E(mdb_env_set_mapsize(env, 10485760));
@@ -52,30 +60,31 @@ int main(int argc,char * argv[])
 	E(mdb_cursor_open(txn, dbi, &cursor));
 	E(mdb_stat(txn, dbi, &mst));
 
-	sval = calloc(1, mst.ms_psize / 4);
-	key.mv_size = sizeof(long);
+	sval = (char *)calloc(1, mst.ms_psize / 4);
+	CHECK(sval != NULL, "calloc");
+	key.mv_size = sizeof(kval);
 	key.mv_data = &kval;
 	sdata.mv_size = mst.ms_psize / 4 - 30;
 	sdata.mv_data = sval;
 
 	printf("Adding 12 values, should yield 3 splits\n");
 	for (i=0;i<12;i++) {
-		kval = i*5;
-		sprintf(sval, "%08x", kval);
+		kval = (mdb_size_t)i * 5;
+		snprintf(sval, mst.ms_psize / 4, "%08x", (unsigned int)kval);
 		data = sdata;
 		(void)RES(MDB_KEYEXIST, mdb_cursor_put(cursor, &key, &data, MDB_NOOVERWRITE));
 	}
 	printf("Adding 12 more values, should yield 3 splits\n");
 	for (i=0;i<12;i++) {
-		kval = i*5+4;
-		sprintf(sval, "%08x", kval);
+		kval = (mdb_size_t)i * 5 + 4;
+		snprintf(sval, mst.ms_psize / 4, "%08x", (unsigned int)kval);
 		data = sdata;
 		(void)RES(MDB_KEYEXIST, mdb_cursor_put(cursor, &key, &data, MDB_NOOVERWRITE));
 	}
 	printf("Adding 12 more values, should yield 3 splits\n");
 	for (i=0;i<12;i++) {
-		kval = i*5+1;
-		sprintf(sval, "%08x", kval);
+		kval = (mdb_size_t)i * 5 + 1;
+		snprintf(sval, mst.ms_psize / 4, "%08x", (unsigned int)kval);
 		data = sdata;
 		(void)RES(MDB_KEYEXIST, mdb_cursor_put(cursor, &key, &data, MDB_NOOVERWRITE));
 	}
@@ -88,7 +97,7 @@ int main(int argc,char * argv[])
 	} while ((rc = mdb_cursor_get(cursor, &key, &data, MDB_NEXT)) == 0);
 	CHECK(rc == MDB_NOTFOUND, "mdb_cursor_get");
 	mdb_cursor_close(cursor);
-	mdb_txn_commit(txn);
+	E(mdb_txn_commit(txn));
 
 #if 0
 	j=0;
@@ -135,6 +144,7 @@ int main(int argc,char * argv[])
 
 	mdb_dbi_close(env, dbi);
 #endif
+	free(sval);
 	mdb_env_close(env);
 
 	return 0;
